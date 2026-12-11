@@ -25,6 +25,26 @@ public enum Thresholds {
     /// Limit for waiting on adb before reading final results, in seconds.
     public static let settleSeconds: TimeInterval = 600
 
+    /// How often T07/T08 ask adb whether their board is back, in seconds.
+    ///
+    /// The board is online for only a few seconds of each reboot cycle — about 5 s of 33 s —
+    /// and T07 is away for its whole suspend. The 15 s/10 s polls these two items used before
+    /// could land outside every window for a long stretch; a 2 s probe puts two samples inside
+    /// each 5 s window.
+    public static let rebootProbeSeconds = 2
+
+    /// Timeout for one progress.log read inside the T07/T08 loops, in seconds.
+    ///
+    /// The file is small, so this only bounds a read caught by a reboot. At 60 s one hung
+    /// `cat` could outlast two cycles and hide the windows the probe exists to see.
+    public static let progressReadTimeoutSeconds: TimeInterval = 10
+
+    /// Timeout for the short liveness probes (reboot service, payload pid) in those loops.
+    ///
+    /// A probe caught by a reboot must answer "could not tell" quickly; the caller treats nil
+    /// as unknown, never as "the test stopped".
+    public static let livenessProbeTimeoutSeconds: TimeInterval = 10
+
     /// How long a flash may go without reporting before the console says so, in seconds.
     ///
     /// Flashing is the one item where host-clock idleness means something: it reports percent

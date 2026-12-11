@@ -37,7 +37,7 @@ final class PatienceTests: XCTestCase {
             }
             board.files[path] = lines.joined(separator: "\n")
             board.answers.removeAll { $0.match.hasPrefix("[ -x") }
-            board.answers.insert(("[ -x \(self.initd) ]", armed(shown) ? "yes" : ""), at: 0)
+            board.answers.insert(("[ -x \(self.initd) ]", armed(shown) ? "yes" : "no"), at: 0)
         }
         return b
     }
@@ -229,7 +229,7 @@ final class PatienceTests: XCTestCase {
         let clock = SimClock()
         let board = ScriptedBoardSession()
         board.files["\(t08)/progress.log"] = "1000 INSTALLED\n1020 boot 1\n1040 STOP target=1"
-        board.answers = [("[ -x \(initd) ]", "")]      // already disarmed
+        board.answers = [("[ -x \(initd) ]", "no")]      // already disarmed
 
         let outcome = await waitOn(board, clock: clock)
         XCTAssertEqual(outcome, .done, "结论已经写出来了，就不能因为服务先一步消失而丢掉")

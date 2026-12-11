@@ -157,7 +157,8 @@ extension BoardItems {
         // to zero: the board is away, not back at the beginning.
         let seen = LastCount()
         let wait = await bt.waitDone(
-            doneMarker: "ALLDONE", pollSeconds: 10,
+            doneMarker: "ALLDONE", pollSeconds: Thresholds.rebootProbeSeconds,
+            readTimeout: Thresholds.progressReadTimeoutSeconds,
             // No clock, and no view on how fast a cycle should be: the host waits while the
             // board still has the suspend loop running.
             patience: .whileTestIsRunning({ await bt.payloadAlive() }),
@@ -173,11 +174,12 @@ extension BoardItems {
             }
         },
             onOffline: { away in
+            let done = seen.value
             Task { @MainActor in
                 onProgress?(LongTestProgress(
                     phase: "板子离线（休眠中）已 \(formatDuration(away))",
                     elapsed: Date().timeIntervalSince(started),
-                    scale: .count(done: Double(seen.value), target: Double(targetCycles)),
+                    scale: .count(done: Double(done), target: Double(targetCycles)),
                     logTail: "", awayFor: away))
             }
         })
@@ -275,7 +277,8 @@ extension BoardItems {
         // reboot service being gone, which says the test is no longer set up to continue. How long
         // any one reboot takes is the board's business and is never asked.
         let wait = await bt.waitDone(
-            doneMarker: "STOP", pollSeconds: 15,
+            doneMarker: "STOP", pollSeconds: Thresholds.rebootProbeSeconds,
+            readTimeout: Thresholds.progressReadTimeoutSeconds,
             patience: .whileTestIsRunning({ await bt.rebootServiceArmed(initd: initd) }),
             onTick: { log in
             let boots = RE.all(#"boot (\d+)"#, in: log).compactMap(Int.init).last ?? 0
@@ -289,11 +292,12 @@ extension BoardItems {
             }
         },
             onOffline: { away in
+            let done = seen.value
             Task { @MainActor in
                 onProgress?(LongTestProgress(
                     phase: "板子离线（重启中）已 \(formatDuration(away))",
                     elapsed: Date().timeIntervalSince(started),
-                    scale: .count(done: Double(seen.value), target: Double(targetBoots)),
+                    scale: .count(done: Double(done), target: Double(targetBoots)),
                     logTail: "", awayFor: away))
             }
         })
