@@ -125,3 +125,18 @@ macOS 上的 Rockchip 平台来料验证工具。将待测板置于 MASKROM 模�
 
 **某型号缺少若干测试项**
 该型号不具备相应功能（如不支持眼图扫描），验证序列本身不含该项，报告中会写明原因。
+
+## Linux 核心开发验证
+
+当前阶段移植 `ValidationCore` 和 `rkval`。Linux CI 使用 Swift 6.4.4，先用模拟记录和脚本验证核心，不需要 USB 设备。
+
+```sh
+REPORT_DUMP="$PWD/.build/sample-run.json" swift test
+swift build -c release --product rkval --static-swift-stdlib
+bin=$(swift build -c release --show-bin-path)
+"$bin/rkval" report "$PWD/.build/sample-run.json"
+```
+
+Linux 运行时请保留 SwiftPM 生成的资源包，里面包含四个板端测试脚本。普通用户的归档根目录默认为 `${XDG_DATA_HOME:-$HOME/.local/share}/rockchip-validator`。systemd 服务可通过 `STATE_DIRECTORY` 指定归档根目录。
+
+`rkval devices` 只依赖 RockchipDDRTestUtilityCLI。完整验证还需要 rockchip-flash-tool-cli 和 ADB。Linux 优先从 `/usr/lib/rockchip-validator/` 查找两款独立工具，开发时可使用仓库内的 `Vendor/bin/`，ADB 默认使用 `/usr/bin/adb`。若显式设置 `RKVAL_TOOLS_DIR`，请使用绝对路径并将所需工具和 `tools.version` 放在同一目录，此时不会回落到其他目录。版本文件沿用一行一个工具的格式。
