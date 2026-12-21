@@ -1,8 +1,51 @@
 import Foundation
+#if os(Linux)
+import Glibc
+#endif
 
-/// Prevents idle system sleep during a validation run and avoids App Nap throttling.
+/// Holds off system sleep for the lifetime of a validation run.
 final class PowerAssertion {
 
+    #if os(Linux)
+    private var inhibitor: Process?
+    private var input: FileHandle?
+
+    func begin(reason: String) {
+        // Containers and headless hosts without logind can still run validations.
+        guard inhibitor == nil,
+              FileManager.default.fileExists(atPath: "/run/systemd/seats"),
+              FileManager.default.isExecutableFile(atPath: "/usr/bin/systemd-inhibit") else { return }
+
+        // cat exits on EOF, even if the validator crashes. No other tool should
+        // inherit our writer and keep the inhibitor alive.
+        let pipe = Pipe()
+        let writer = pipe.fileHandleForWriting
+        guard fcntl(writer.fileDescriptor, F_SETFD, FD_CLOEXEC) != -1 else { return }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/systemd-inhibit")
+        // Match macOS idleSystemSleepDisabled. Blocking an explicit suspend
+        // requires interactive authorization for a headless service account.
+        process.arguments = ["--no-ask-password", "--what=idle", "--who=rockchip-validator",
+                             "--why=\(reason)", "/usr/bin/cat"]
+        process.standardInput = pipe
+        process.standardOutput = FileHandle.nullDevice
+        do {
+            try process.run()
+            inhibitor = process
+            input = writer
+        } catch {
+            try? writer.close()
+        }
+    }
+
+    func end() {
+        try? input?.close()
+        input = nil
+        inhibitor = nil
+    }
+
+    var isActive: Bool { inhibitor?.isRunning == true }
+    #else
     private var token: NSObjectProtocol?
 
     /// Uses `ProcessInfo.beginActivity` rather than a `caffeinate` child process.
@@ -25,6 +68,7 @@ final class PowerAssertion {
     }
 
     var isActive: Bool { token != nil }
+    #endif
 
     deinit { end() }
 }

@@ -111,6 +111,9 @@ enum CLI {
     /// of these and nothing here can see across processes. Which boards to use is the caller's to
     /// decide — this only saves typing the device ids out of thin air.
     private static func listDevices(_ o: Options) async -> Int32 {
+        guard !MaskromScan.missingTools.contains("RockchipDDRTestUtilityCLI") else {
+            return fail("程序内嵌工具缺失：RockchipDDRTestUtilityCLI")
+        }
         let model = o.string("model").flatMap { BoardModel.named($0) }
         let devices = await MaskromScan.attached()
         guard !devices.isEmpty else {

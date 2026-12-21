@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// Byte progress callback: completed and total.
 public typealias ByteProgress = (Int64, Int64?) -> Void
@@ -53,7 +56,9 @@ private final class TaskBox {
     func cancel() { lock.lock(); let t = task; lock.unlock(); t?.cancel() }
 }
 
-private final class Delegate: NSObject, URLSessionDownloadDelegate {
+// URLSession serializes progress and completion on its delegate queue.
+// The continuation is additionally protected by the lock in finish().
+private final class Delegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
 
     private let destination: URL
     private let onProgress: ByteProgress?

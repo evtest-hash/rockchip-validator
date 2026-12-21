@@ -1,5 +1,10 @@
 import Foundation
+#if os(Linux)
+import Crypto
+import Glibc
+#else
 import CryptoKit
+#endif
 
 /// The real link: adb against a board over USB. Access constraints: docs/decisions.md.
 struct Adb: BoardSession {
@@ -113,7 +118,7 @@ struct Adb: BoardSession {
     /// Runs a command on the board and writes its raw stdout bytes to a local file.
     func execOut(_ command: String, to local: URL, timeout: TimeInterval) async -> Bool {
         guard let out = FileHandle(forWritingAtPath: local.path) ?? {
-            FileManager.default.createFile(atPath: local.path, contents: nil)
+            _ = FileManager.default.createFile(atPath: local.path, contents: nil)
             return FileHandle(forWritingAtPath: local.path)
         }() else { return false }
         defer { try? out.close() }
@@ -123,8 +128,7 @@ struct Adb: BoardSession {
         p.arguments = ["-s", serial, "exec-out", command]
         p.environment = Adb.environment
         p.standardOutput = out
-        let err = Pipe()
-        p.standardError = err
+        p.standardError = FileHandle.nullDevice
         do { try p.run() } catch { return false }
 
         // The same watchdog as Shell.run: no step may block the run indefinitely.
@@ -143,7 +147,6 @@ struct Adb: BoardSession {
             }
         }
         deadline.cancel()
-        _ = try? err.fileHandleForReading.readToEnd()
         return p.terminationStatus == 0
     }
 

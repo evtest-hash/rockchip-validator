@@ -1,4 +1,7 @@
 import Foundation
+#if os(Linux)
+import Glibc
+#endif
 
 /// Result of running an external command.
 struct ShellResult {
@@ -32,17 +35,28 @@ private final class OutputSink {
 }
 
 /// Holds the running process so that the cancellation handler can kill it from another thread.
-private final class ProcessBox {
+/// All access to the process reference and cancellation flag is protected by the lock.
+private final class ProcessBox: @unchecked Sendable {
     private let lock = NSLock()
     private var process: Process?
-    private(set) var wasCancelled = false
+    private var cancelled = false
+    var wasCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
 
-    func adopt(_ p: Process) { lock.lock(); process = p; lock.unlock() }
+    /// Cancellation can arrive while the launch is still queued.
+    func start(_ p: Process) throws -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !cancelled else { return false }
+        try p.run()
+        process = p
+        return true
+    }
+
     func clear() { lock.lock(); process = nil; lock.unlock() }
 
     func cancel() {
         lock.lock()
-        wasCancelled = true
+        cancelled = true
         let p = process
         lock.unlock()
         guard let p, p.isRunning else { return }
@@ -109,12 +123,7 @@ struct Shell {
         }
 
         do {
-            try process.run()
-            box.adopt(process)
-            if let inPipe, let stdin {
-                inPipe.fileHandleForWriting.write(Data(stdin.utf8))
-                try? inPipe.fileHandleForWriting.close()
-            }
+            guard try box.start(process) else { return failure(CancellationError().localizedDescription) }
         } catch {
             return failure("无法启动 \(executable)：\(error.localizedDescription)")
         }
@@ -149,6 +158,13 @@ struct Shell {
             }
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
+
+        // Start both readers and the watchdog before writing. A command can
+        // fill its output pipe before it starts consuming a large input.
+        if let inPipe, let stdin {
+            try? inPipe.fileHandleForWriting.write(contentsOf: Data(stdin.utf8))
+            try? inPipe.fileHandleForWriting.close()
+        }
 
         process.waitUntilExit()
         deadline.cancel()

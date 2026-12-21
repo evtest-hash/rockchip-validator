@@ -1,5 +1,10 @@
-import CryptoKit
 import Foundation
+#if os(Linux)
+import Crypto
+import FoundationNetworking
+#else
+import CryptoKit
+#endif
 
 /// Wrapper around rockchip-flash-tool-cli, shared by T04 and E01.
 struct FlashTool {

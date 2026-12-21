@@ -1,40 +1,34 @@
 // swift-tools-version: 5.9
-// Rockchip material validation bench, second iteration.
-//
-// Two targets on purpose. `ValidationCore` holds the model, the engine, the items and the report
-// and **must not import SwiftUI** — `CoreHasNoUITests` enforces that. In the first iteration the
-// interface lived inside the core library, which made `Bench` `@MainActor` because a view observed
-// it, which in turn pinned the whole engine to the main actor. The boundary is the point; the
-// process model is not — the CLI still runs every bench concurrently in one process.
 import PackageDescription
+
+// ValidationCore runs one board. The macOS app owns its window, rkval is
+// the headless entry point on both hosts. Neither belongs in the core.
+var packages: [Package.Dependency] = []
+var coreDependencies: [Target.Dependency] = []
+var testDependencies: [Target.Dependency] = ["ValidationCore"]
+var targets: [Target] = []
+var excludedTests: [String] = []
+
+#if os(macOS)
+targets.append(.executableTarget(name: "RockchipValidator", dependencies: ["ValidationCore"]))
+testDependencies.append("RockchipValidator")
+#elseif os(Linux)
+// macOS uses the system CryptoKit. Avoid a package fetch on existing Mac builds.
+packages.append(.package(url: "https://github.com/apple/swift-crypto.git", exact: "3.15.1"))
+coreDependencies.append(.product(name: "Crypto", package: "swift-crypto"))
+excludedTests = ["DockAttentionTests.swift", "QuitGuardTests.swift", "QuitGuardWiringTests.swift"]
+#endif
+
+targets += [
+    .target(name: "ValidationCore", dependencies: coreDependencies,
+            resources: [.copy("Resources/payloads")]),
+    .executableTarget(name: "rkval", dependencies: ["ValidationCore"]),
+    .testTarget(name: "ValidationCoreTests", dependencies: testDependencies, exclude: excludedTests),
+]
 
 let package = Package(
     name: "RockchipValidator",
     platforms: [.macOS(.v13)],
-    targets: [
-        .target(
-            name: "ValidationCore",
-            path: "Sources/ValidationCore",
-            resources: [.copy("Resources/payloads")]
-        ),
-        // The interface, in its own target, depending on the core and never the other way round.
-        .executableTarget(
-            name: "RockchipValidator",
-            dependencies: ["ValidationCore"],
-            path: "Sources/RockchipValidator"
-        ),
-        .executableTarget(
-            name: "rkval",
-            dependencies: ["ValidationCore"],
-            path: "Sources/rkval"
-        ),
-        .testTarget(
-            name: "ValidationCoreTests",
-            // The interface too: its rules are behaviour, not text. Three tests here scan the UI
-            // sources as strings because they had no other way in, which is a poor substitute for
-            // running the thing.
-            dependencies: ["ValidationCore", "RockchipValidator"],
-            path: "Tests/ValidationCoreTests"
-        ),
-    ]
+    dependencies: packages,
+    targets: targets
 )
