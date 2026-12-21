@@ -245,7 +245,7 @@ enum CLI {
             if let url = RunStore.write(run, into: out) { print("报告：\(url.path)") }
         } else {
             print("")
-            print(ReportRenderer.render(run))
+            print(ReportRenderer.render(run), terminator: "")
         }
 
         // A defective material is not a failure of this program: it ran and reported. Only a run
@@ -291,7 +291,7 @@ enum CLI {
             FileHandle.standardError.write(Data("\(path) 不是这个程序认识的运行记录\n".utf8))
             return 1
         }
-        print(ReportRenderer.render(run))
+        print(ReportRenderer.render(run), terminator: "")
         return 0
     }
 }

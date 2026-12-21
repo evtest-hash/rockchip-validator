@@ -15,7 +15,7 @@ final class ItemTimingTests: XCTestCase {
     private let t0 = Calendar.current.date(bySettingHour: 22, minute: 10, second: 4,
                                            of: Date(timeIntervalSince1970: 1_787_000_000))!
 
-    private func run(_ spans: [String: (Double, Double?)]) -> Run {
+    private func run(_ spans: [String: (Double, Double?)], finishedAt: Date? = nil) -> Run {
         var results: [String: ItemResult] = [:]
         for (code, span) in spans {
             var r = ItemResult(code: code)
@@ -31,7 +31,7 @@ final class ItemTimingTests: XCTestCase {
                                 reported: nil, uptimeAtBind: 0),
                    burninPhases: BurninPhase.allCases, scale: .default,
                    items: TestItem.ddrItems, results: results,
-                   startedAt: t0, finishedAt: nil, stoppedAt: nil,
+                   startedAt: t0, finishedAt: finishedAt, stoppedAt: nil,
                    toolVersions: [], appVersion: "1.0.0-3-gabc1234")
     }
 
@@ -52,6 +52,20 @@ final class ItemTimingTests: XCTestCase {
         XCTAssertTrue(span(md, "T02").contains("（24 秒）"), span(md, "T02"))
         XCTAssertTrue(span(md, "T06").contains("（3 分 11 秒）"), span(md, "T06"))
         XCTAssertTrue(span(md, "T02").contains("→"), "起止两头都要有：\(span(md, "T02"))")
+    }
+
+    func testReportMatchesTheArchivedRecordAcrossFractionalSeconds() throws {
+        let original = run(["T03": (33.8, 57.1)], finishedAt: t0.addingTimeInterval(57.9))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = try XCTUnwrap(RunStore.write(original, into: folder))
+        let saved = try String(contentsOf: url, encoding: .utf8)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let data = try Data(contentsOf: folder.appendingPathComponent("run.json"))
+        let replay = try decoder.decode(Run.self, from: data)
+        XCTAssertTrue(span(saved, "T03").contains("（24 秒）"))
+        XCTAssertEqual(saved, ReportRenderer.render(replay))
     }
 
     /// An item that did not run has nothing to state, and states nothing rather than a zero.

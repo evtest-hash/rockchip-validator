@@ -108,7 +108,7 @@ public struct ReportRenderer {
             var t = stamp.string(from: s)
             if let f = finishedAt {
                 t += " → \(stamp.string(from: f))"
-                t += "（历时 \(durationText(f.timeIntervalSince(s)))）"
+                t += "（历时 \(durationText(from: s, to: f))）"
             }
             rows.append(("测试时间", t))
         }
@@ -240,7 +240,7 @@ public struct ReportRenderer {
         guard let began = r.startedAt else { return "—" }
         guard let ended = r.finishedAt else { return "\(clockText(began, from: runStart)) → 未结束" }
         return "\(clockText(began, from: runStart)) → \(clockText(ended, from: began))"
-             + "（\(durationText(ended.timeIntervalSince(began)))）"
+             + "（\(durationText(from: began, to: ended))）"
     }
 
     /// Time of day, carrying the date only when it differs from the moment being compared against.
@@ -453,7 +453,13 @@ public struct ReportRenderer {
          .replacingOccurrences(of: "\n", with: " ")
     }
 
-    static func durationText(_ t: TimeInterval) -> String { formatDuration(t) }
+    // run.json stores whole ISO 8601 seconds. Use the same two clock readings
+    // for the original report and any later rendering of the archived run.
+    private static func durationText(from start: Date, to end: Date) -> String {
+        let first = start.timeIntervalSince1970.rounded(.down)
+        let last = end.timeIntervalSince1970.rounded(.down)
+        return formatDuration(last - first)
+    }
 
     private static var stamp: DateFormatter { operatorStamp }
 
