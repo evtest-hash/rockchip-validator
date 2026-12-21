@@ -8,6 +8,14 @@ CACHE="$ROOT/Vendor/cache"
 BIN="$ROOT/Vendor/bin"
 
 [ -f "$LOCK" ] || { echo "✗ cannot find $LOCK"; exit 1; }
+linux_arch=
+if [ "$(uname -s)" = Linux ]; then
+    case "$(uname -m)" in
+        aarch64|arm64) linux_arch=arm64 ;;
+        x86_64|amd64) linux_arch=x86_64 ;;
+        *) echo "Unsupported Linux architecture: $(uname -m)" >&2; exit 1 ;;
+    esac
+fi
 mkdir -p "$CACHE" "$BIN"
 
 # This script runs on the bash 3.2 shipped with macOS, which is not multi-byte aware.
@@ -22,6 +30,21 @@ trap 'rm -rf "$tmp"' EXIT
 # The manifest is read on fd 3: curl and tar inside the loop consume stdin, which would eat it.
 while IFS='|' read -r -u 3 id version url sha members; do
     case "${id:-}" in ''|\#*) continue ;; esac
+
+    if [ -n "$linux_arch" ]; then
+        # Debian supplies adb. Both CLIs ship one executable per architecture.
+        [ "$id" != android-platform-tools ] || continue
+        file="$members-linux-$linux_arch.tar.xz"
+        archive="$CACHE/$version-$file"
+        if [ ! -f "$archive" ]; then
+            curl -fL --retry 3 --progress-bar -o "$archive.part" "${url%/*}/$file"
+            mv "$archive.part" "$archive"
+        fi
+        tar -xJf "$archive" -C "$tmp" "$members"
+        install -m 755 "$tmp/$members" "$BIN/$members"
+        versions+=("$id $version")
+        continue
+    fi
 
     case "$url" in
         *.tar.gz) ext="tar.gz" ;;

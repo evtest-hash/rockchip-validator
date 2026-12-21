@@ -12,6 +12,7 @@ final class ScriptedFlasher: Flasher, @unchecked Sendable {
     var exitCode: Int32 = 0
     /// Set to have the channel itself fail, which is our side and never the material's.
     var channelError: Error?
+    var fetchError: Error?
 
     private(set) var flashed: [String] = []
 
@@ -22,6 +23,7 @@ final class ScriptedFlasher: Flasher, @unchecked Sendable {
 
     func fetch(_ meta: FlashTool.ImageMeta,
                onProgress: ByteProgress?) async throws -> FlashTool.FetchedImage {
+        if let fetchError { throw fetchError }
         onProgress?(Int64(meta.size), Int64(meta.size))
         // A path that exists, so the item's size lookup behaves as it does in production.
         let url = URL(fileURLWithPath: NSTemporaryDirectory())

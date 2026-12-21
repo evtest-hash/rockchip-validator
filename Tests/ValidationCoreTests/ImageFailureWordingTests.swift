@@ -28,6 +28,18 @@ final class ImageFailureWordingTests: XCTestCase {
         XCTAssertFalse(said.contains("Internet"), "系统报错的原文不进界面：\(said)")
     }
 
+    func testDownloadFailureAfterImageSelection() async {
+        let flasher = ScriptedFlasher()
+        flasher.fetchError = DownloadError.httpStatus(503, "https://example.invalid/x.img")
+        do {
+            _ = try await ImageSupply.prepare(model: .az08, using: flasher)
+            XCTFail("下载失败不能返回可刷写的镜像")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "镜像下载中断（HTTP 503）")
+        }
+        XCTAssertTrue(flasher.flashed.isEmpty)
+    }
+
     /// An error of ours passes through as itself rather than being flattened into a generic line.
     func testOurOwnFailuresKeepTheirOwnWording() async {
         let said = await message(whenChannelThrows: FlashError.httpStatus(404, "https://example/x"))

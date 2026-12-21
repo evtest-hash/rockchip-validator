@@ -27,6 +27,7 @@ final class ScriptedMaskromTool: MaskromTool, @unchecked Sendable {
     }
 
     var answers: [String: Answer] = [:]
+    var detectByDevice: [String: Answer] = [:]
     var enumerated: [DdrCli.Device] = [.init(id: "002-1.4-2207-350e-NA", pid: "0x350e")]
 
     /// What was asked of it, and what the scenario did not cover.
@@ -53,7 +54,8 @@ final class ScriptedMaskromTool: MaskromTool, @unchecked Sendable {
 
     func runJSON(_ flag: String, deviceID: String?,
                  timeout: TimeInterval) async -> DdrCli.JSONResult {
-        guard let a = answers[flag] else {
+        let detect = flag == "--detect" ? deviceID.flatMap { detectByDevice[$0] } : nil
+        guard let a = detect ?? answers[flag] else {
             note(flag, covered: false)
             return DdrCli.JSONResult(json: [:], exitCode: 127, raw: "",
                                      parseError: "场景没有覆盖 \(flag)")

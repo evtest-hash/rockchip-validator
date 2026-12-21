@@ -177,6 +177,69 @@ final class EngineTests: XCTestCase {
 
     // MARK: - Flashing is done when the board comes back, not when the tool exits 0
 
+    func testFlashRejectsAnAbsentTargetOrWrongPIDEvenWithAnotherBoardPresent() async {
+        let flasher = ScriptedFlasher()
+        let bus = tool()
+        let target = plan().deviceID
+        let item = MaskromItems(cli: bus, soc: .rk3576, deviceID: target)
+        bus.enumerated = [.init(id: "002-1.5-2207-350e-NA", pid: "0x350e")]
+        let missing = await item.runFlash(code: "T04", image: readyImage, flashTool: flasher)
+        XCTAssertNil(missing.verdict)
+        XCTAssertTrue(missing.detail?.contains("目标设备在位") == true)
+
+        bus.enumerated.append(.init(id: "002-1.6-2207-350a-NA", pid: "0x350a"))
+        let wrong = MaskromItems(cli: bus, soc: .rk3576, deviceID: "002-1.6-2207-350a-NA")
+        let mismatch = await wrong.runFlash(code: "T04", image: readyImage, flashTool: flasher)
+        XCTAssertNil(mismatch.verdict)
+        XCTAssertTrue(mismatch.detail?.contains("型号相符") == true)
+        XCTAssertTrue(flasher.flashed.isEmpty)
+    }
+
+    func testFlashFailureStopsBeforeADB() async {
+        let flasher = ScriptedFlasher()
+        flasher.exitCode = 6
+        let p = plan(items: TestItem.emmcItems, flow: .emmc)
+        let validator = Validator(plan: p, tool: tool(), boardSession: { _ in
+            XCTFail("刷机失败后不应连接 ADB")
+            return nil
+        }, flashTool: flasher, clock: SimClock())
+
+        let run = await validator.run { _ in }
+        XCTAssertEqual(flasher.flashed, [p.deviceID])
+        XCTAssertEqual(run.stoppedAt, "E01")
+        XCTAssertEqual(run.results["E01"]?.criteria.first?.actual, "6")
+        XCTAssertNil(run.results["E02"])
+    }
+
+    func testConcurrentBoardsOfOneModelKeepTheirSocketsAndOTPSerials() async {
+        let first = "002-1.4-2207-350e-NA", second = "002-1.5-2207-350e-NA"
+        let bus = ScriptedMaskromTool()
+        bus.enumerated = [first, second].map { .init(id: $0, pid: "0x350e") }
+        bus.detectByDevice = [
+            first: .init(json: ["cpuid": "c0ffee01", "serial": "34376b2c031e323e"]),
+            second: .init(json: ["cpuid": "c0ffee02", "serial": "7413b4e0bbc37640"]),
+        ]
+        let image = readyImage
+        @Sendable func check(_ id: String, serial: String) async {
+            let p = RunPlan(batchID: "AZ08-DDR", model: .az08, flow: .ddr,
+                            items: TestItem.ddrItems.filter { $0.code == "T04" },
+                            burninPhases: [], deviceID: id, image: image)
+            let flasher = ScriptedFlasher()
+            let validator = Validator(plan: p, tool: bus, boardSession: { bound in
+                XCTAssertEqual(bound, serial)
+                return ScriptedBoardSession(serial: bound)
+            }, flashTool: flasher, clock: SimClock())
+            let run = await validator.run { _ in }
+            XCTAssertEqual(flasher.flashed, [id])
+            XCTAssertEqual(run.board.socket, id)
+            XCTAssertEqual(run.board.serial, serial)
+            XCTAssertEqual(run.results["T04"]?.verdict, .passed)
+        }
+        async let a: Void = check(first, serial: "34376b2c031e323e")
+        async let b: Void = check(second, serial: "7413b4e0bbc37640")
+        _ = await (a, b)
+    }
+
     /// A board that takes the image and never boots. The write path this item tests is the whole
     /// path, so this is a defect in the material — and it must be named on T04, which has criteria,
     /// rather than on the first board item, which is record-only and can only say 未得结果.
