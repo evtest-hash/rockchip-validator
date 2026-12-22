@@ -9,6 +9,16 @@ public typealias ByteProgress = (Int64, Int64?) -> Void
 /// Large-file download with progress.
 enum Downloader {
 
+    #if os(Linux)
+    // FoundationNetworking can still be cleaning up TLS sockets when a short-lived
+    // session is destroyed. Keep one session alive and isolate state per task.
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForResource = 3600
+        return URLSession(configuration: config, delegate: DownloadRelay(), delegateQueue: nil)
+    }()
+    #endif
+
     /// Downloads to the given path.
     static func download(from url: URL,
                          to destination: URL,
@@ -20,22 +30,52 @@ enum Downloader {
                 let delegate = Delegate(destination: destination,
                                         onProgress: onProgress,
                                         continuation: continuation)
+                #if os(Linux)
+                let task = session.downloadTask(with: url)
+                task.delegate = delegate
+                #else
                 let config = URLSessionConfiguration.ephemeral
                 // Limit for the whole download.
                 config.timeoutIntervalForResource = 3600
                 let session = URLSession(configuration: config,
                                          delegate: delegate, delegateQueue: nil)
                 let task = session.downloadTask(with: url)
+                #endif
                 box.adopt(task)
                 task.resume()
+                #if !os(Linux)
                 // Invalidate immediately: a resumed task still runs to completion and the session.
                 session.finishTasksAndInvalidate()
+                #endif
             }
         } onCancel: {
             box.cancel()
         }
     }
 }
+
+#if os(Linux)
+// FoundationNetworking sends download callbacks to the session delegate.
+// The task retains its own Delegate from before resume() until completion.
+private final class DownloadRelay: NSObject, URLSessionDownloadDelegate {
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didWriteData bytes: Int64, totalBytesWritten written: Int64,
+                    totalBytesExpectedToWrite expected: Int64) {
+        (downloadTask.delegate as? Delegate)?.urlSession(session, downloadTask: downloadTask,
+            didWriteData: bytes, totalBytesWritten: written, totalBytesExpectedToWrite: expected)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {
+        (downloadTask.delegate as? Delegate)?.urlSession(session, downloadTask: downloadTask,
+                                                         didFinishDownloadingTo: location)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        (task.delegate as? Delegate)?.urlSession(session, task: task, didCompleteWithError: error)
+    }
+}
+#endif
 
 /// Failures of the download itself.
 enum DownloadError: LocalizedError {

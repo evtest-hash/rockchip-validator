@@ -2,8 +2,10 @@ import Foundation
 #if os(Linux)
 import Crypto
 import Glibc
+private typealias AdbProcess = LinuxAdbProcess
 #else
 import CryptoKit
+private typealias AdbProcess = Shell
 #endif
 
 /// The real link: adb against a board over USB. Access constraints: docs/decisions.md.
@@ -34,8 +36,8 @@ struct Adb: BoardSession {
     /// Serials of online devices, meaning state == device.
     static func onlineSerials(executable: String? = BundledTools.adb) async -> [String] {
         guard let executable else { return [] }
-        let r = await Shell.run(executable, ["devices"], timeout: 30,
-                                environment: Adb.environment)
+        let r = await AdbProcess.run(executable, ["devices"], timeout: 30,
+                                     environment: Adb.environment)
         return r.stdout.components(separatedBy: .newlines)
             .dropFirst()                                  // "List of devices attached"
             .compactMap { line in
@@ -69,8 +71,8 @@ struct Adb: BoardSession {
 
     /// Runs one command on the board. The only primitive; `sh`, `line` and `int` derive from it.
     func shell(_ command: String, timeout: TimeInterval) async -> ShellResult {
-        await Shell.run(executable, ["-s", serial, "shell", command], timeout: timeout,
-                        environment: Adb.environment)
+        await AdbProcess.run(executable, ["-s", serial, "shell", command], timeout: timeout,
+                             environment: Adb.environment)
     }
 
     /// Writes text to a path on the board, used to push the board-side payload.
@@ -81,9 +83,8 @@ struct Adb: BoardSession {
         guard (try? content.write(to: tmp, atomically: true, encoding: .utf8)) != nil
         else { return false }
 
-        let push = await Shell.run(executable, ["-s", serial, "push", tmp.path, path],
-                                   timeout: timeout,
-                                   environment: Adb.environment)
+        let push = await AdbProcess.run(executable, ["-s", serial, "push", tmp.path, path],
+                                        timeout: timeout, environment: Adb.environment)
         guard push.ok else { return false }
 
         let remote = await line("md5sum \(path) 2>/dev/null | awk '{print $1}'")
@@ -94,8 +95,8 @@ struct Adb: BoardSession {
     /// Supplementary hint when no device is found.
     static func noDeviceHint(executable: String? = BundledTools.adb) async -> String {
         guard let executable else { return "" }
-        let r = await Shell.run(executable, ["devices", "-l"], timeout: 30,
-                                environment: environment)
+        let r = await AdbProcess.run(executable, ["devices", "-l"], timeout: 30,
+                                     environment: environment)
         // Each line is `<serial> <state> usb:...`; only a state other than device needs explaining.
         let odd = r.stdout.components(separatedBy: .newlines)
             .dropFirst()
@@ -111,8 +112,8 @@ struct Adb: BoardSession {
 
     /// Pulls a file from the board.
     func pull(_ boardPath: String, to local: URL, timeout: TimeInterval) async -> Bool {
-        await Shell.run(executable, ["-s", serial, "pull", boardPath, local.path],
-                        timeout: timeout, environment: Adb.environment).ok
+        await AdbProcess.run(executable, ["-s", serial, "pull", boardPath, local.path],
+                             timeout: timeout, environment: Adb.environment).ok
     }
 
     /// Runs a command on the board and writes its raw stdout bytes to a local file.
@@ -123,6 +124,10 @@ struct Adb: BoardSession {
         }() else { return false }
         defer { try? out.close() }
 
+        #if os(Linux)
+        return await AdbProcess.run(executable, ["-s", serial, "exec-out", command],
+                                    timeout: timeout, environment: Adb.environment, output: out).ok
+        #else
         let p = Process()
         p.executableURL = URL(fileURLWithPath: executable)
         p.arguments = ["-s", serial, "exec-out", command]
@@ -148,6 +153,7 @@ struct Adb: BoardSession {
         }
         deadline.cancel()
         return p.terminationStatus == 0
+        #endif
     }
 
     /// Computes an md5, used only to verify a pushed file.
