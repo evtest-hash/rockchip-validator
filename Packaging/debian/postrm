@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+# Retain the account, board logs, reports and request records across reinstalls.
+case "$1" in
+    remove|purge)
+        deb-systemd-helper purge rockchip-validator.service >/dev/null
+        if [ -d /run/systemd/system ]; then systemctl daemon-reload; fi
+        if [ -d /run/udev ]; then
+            udevadm control --reload-rules
+            udevadm trigger --action=change --subsystem-match=usb --attr-match=idVendor=2207 --settle
+        fi
+        ;;
+esac

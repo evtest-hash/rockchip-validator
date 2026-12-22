@@ -1,0 +1,17 @@
+#!/bin/sh
+set -e
+unit=rockchip-validator.service
+case "$1" in
+    remove|upgrade|failed-upgrade|deconfigure)
+        if systemctl is-active --quiet "$unit" 2>/dev/null; then
+            for receipt in "$DPKG_ROOT"/var/lib/rockchip-validator/.requests/*.json; do
+                [ -f "$receipt" ] || continue
+                if grep -Eq '"status"[[:space:]]*:[[:space:]]*"(preparing|running)"' "$receipt"; then
+                    echo 'rockchip-validator is validating boards. Wait for the batch to finish.' >&2
+                    exit 1
+                fi
+            done
+            deb-systemd-invoke stop "$unit"
+        fi
+        ;;
+esac

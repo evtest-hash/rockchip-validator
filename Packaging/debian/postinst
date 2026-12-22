@@ -1,0 +1,22 @@
+#!/bin/sh
+set -e
+unit=rockchip-validator.service
+case "$1" in
+    configure)
+        if ! getent passwd rockchip-validator >/dev/null; then
+            adduser --system --group --home /var/lib/rockchip-validator \
+                --no-create-home --quiet rockchip-validator
+        fi
+        if [ -d /run/udev ]; then
+            udevadm control --reload-rules
+            udevadm trigger --action=change --subsystem-match=usb --attr-match=idVendor=2207 --settle
+        fi
+        if deb-systemd-helper was-enabled "$unit"; then
+            deb-systemd-helper enable "$unit" >/dev/null
+        fi
+        if [ -d /run/systemd/system ]; then
+            systemctl daemon-reload
+            deb-systemd-invoke start "$unit"
+        fi
+        ;;
+esac

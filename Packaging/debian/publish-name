@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+
+name=${RKVAL_MDNS_NAME-rockchip-validator}
+[ -n "$name" ] || exit 0
+case "${RKVAL_HOST:-127.0.0.1}" in
+    127.*|localhost) exit 0 ;;
+    0.0.0.0) ;;
+    *) exec avahi-publish -afR "$name.local" "$RKVAL_HOST" ;;
+esac
+
+# Follow DHCP changes without changing the system hostname or Avahi configuration.
+# On an isolated LAN there may be no default route.
+{ echo; ip -4 monitor address route; } | while read -r _; do
+    dev=$(ip -4 route show default | awk 'NR == 1 { for (i=1; i<NF; i++) if ($i == "dev") print $(i+1) }')
+    address=$(ip -o -4 addr show up scope global | awk -v dev="$dev" '
+        !dev || $2 == dev { split($4, ip, "/"); print ip[1]; exit }')
+    [ "$address" != "${previous:-}" ] || continue
+    if [ -n "${publisher:-}" ]; then
+        kill "$publisher" 2>/dev/null || true
+        wait "$publisher" || true
+        publisher=
+    fi
+    previous=$address
+    if [ -n "$address" ]; then
+        avahi-publish -afR "$name.local" "$address" &
+        publisher=$!
+    fi
+done

@@ -1,0 +1,2 @@
+# Rockchip MASKROM, loader and ADB use the same vendor ID.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2207", GROUP="rockchip-validator", MODE="0660"

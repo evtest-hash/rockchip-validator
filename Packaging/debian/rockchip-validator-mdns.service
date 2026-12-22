@@ -1,0 +1,14 @@
+[Unit]
+Description=Rockchip Validator local network name
+Wants=avahi-daemon.service
+After=rockchip-validator.service avahi-daemon.service
+BindsTo=rockchip-validator.service
+PartOf=rockchip-validator.service
+
+[Service]
+User=rockchip-validator
+EnvironmentFile=/etc/rockchip-validator/server.conf
+ExecStart=/usr/lib/rockchip-validator/publish-name
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
