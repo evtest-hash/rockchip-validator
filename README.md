@@ -1,19 +1,34 @@
 # Rockchip 物料验证台
 
-macOS 上的 Rockchip 平台来料验证工具。将待测板置于 MASKROM 模式，选定验证流程，执行完成后生成验证报告。
+Rockchip 平台来料验证工具。可在 Mac 上直接操作，也可将待测板接入 Linux 验证主机，通过局域网内的浏览器发起验证、查看进度和下载报告。
 
-**DDR** 八项 · **eMMC** 六项 · 支持多板并行验证。
+**DDR** 最多八项 · **eMMC** 六项 · 支持多板并行验证。
+
 适用型号 AZ04A · AZ04B · AZ05 · AZ07 · AZ08 · Mixtile Core3588E
 
 ---
 
 ## 安装
 
-于 [Releases](../../releases) 下载最新 DMG，拖入「应用程序」。
+从 [Releases](https://github.com/evtest-hash/rockchip-validator/releases/latest) 下载与验证主机匹配的安装包。
 
-**首次打开时系统会阻止运行**：右键点击应用图标，选择「打开」。此后可正常双击启动。
+### macOS
 
-要求 macOS 13 或更高版本。
+需要 macOS 13 或更高版本。搭载 Apple 芯片或 Intel 处理器的 Mac 使用同一个 DMG。打开 DMG，将应用拖入「应用程序」。
+
+### Linux（Debian 13）
+
+**请仅在可信局域网内部署。** 服务默认使用 HTTP 80 端口，无登录认证。任何能访问网页的人都可以发起刷机。
+
+将 DEB 安装包复制到连接待测板的 Debian 13 ARM64 主机，在安装包所在目录执行以下命令。
+
+```sh
+sudo apt install ./rockchip-validator_*_arm64.deb
+```
+
+APT 会自动安装依赖。验证主机无需桌面环境，也无需另装 Swift。服务安装后自动运行，随系统启动。
+
+升级或卸载前，请等待所有批次结束。升级时用同一命令安装新版 DEB。升级和卸载重装都会保留历史报告、板端日志和镜像缓存。
 
 ---
 
@@ -21,17 +36,22 @@ macOS 上的 Rockchip 平台来料验证工具。将待测板置于 MASKROM 模�
 
 ### 一、启动
 
+- **macOS** 在「应用程序」中打开「Rockchip 物料验证台」。
+- **Linux** 在同一局域网内用浏览器访问 [http://rockchip-validator.local](http://rockchip-validator.local/)。如果域名无法解析，请将网址中的 `rockchip-validator.local` 换成验证主机的 IP 地址。
+
 <img src="Screenshots/console.png" width="820">
 
-### 二、将待测板置于 MASKROM 模式，点击「开始验证」
+### 二、新建验证批次
+
+将待测板通过 USB 连接到验证主机，置于 MASKROM 模式，点击「开始验证」。
 
 <img src="Screenshots/new-batch-1.png" width="820">
 
-选定型号与验证流程，勾选待测板。
+选定型号与验证流程，勾选待测板，点击「下一步」。
 
 <img src="Screenshots/new-batch-2.png" width="820">
 
-勾选测试项。带锁标记的测试项不可取消。右侧可设定各长测项的执行量：
+勾选测试项。带锁标记的测试项不可取消。可在右侧设定各长测项的执行量。
 
 | 测试项 | 默认量 | 最小量 |
 |---|---|---|
@@ -40,32 +60,43 @@ macOS 上的 Rockchip 平台来料验证工具。将待测板置于 MASKROM 模�
 | 重启 | 3000 次 | 5 次 |
 | eMMC 拷机 | 20 次全盘写 | 1 次 |
 
-### 三、执行
+**DDR 的 T04 和 eMMC 的 E01 会刷机并覆盖板上存储。** 开始前，请核对型号和勾选的板卡，提前备份需要保留的数据。
 
-各工位独立执行，互不影响。点击任一待测板可查看该板每一测试项的实测值、判据结论与板端日志。
+### 三、执行验证
 
-**验证一经开始不可中断。** 拷机中断后无法续跑，只能整板重新验证。
+点击「开始验证」后，各工位独立执行。点击任一待测板可查看该板各测试项的实测值、判定结果与板端日志。
+
+Linux 验证任务在主机后台运行。浏览器标签页会显示验证进度和结果。刷新或关闭网页不影响任务，重新打开网页或从另一台电脑访问同一验证主机即可查看当前进度。
+
+**验证期间请保持供电和 USB 连接，不要重启验证主机或服务。** 中断的任务无法续跑，需重新发起验证。
 
 <img src="Screenshots/board-page.png" width="820">
 
 ### 四、查看报告
 
-报告与原始记录按板存放于：
+验证结束后，在单板汇总页查看结果。
+
+| 操作 | macOS | Linux 网页 |
+|---|---|---|
+| 查看报告 | 「打开报告」打开本地文件 | 「打开报告」在浏览器中预览 Markdown |
+| 保存报告副本 | 「导出到下载」 | 「下载报告」 |
+| 获取完整记录 | 「打开所在文件夹」 | 「下载归档」获取 `.tar.gz` 压缩包 |
+| 数据目录 | `~/Documents/Rockchip 物料验证/` | `/var/lib/rockchip-validator/` |
+
+验证主机按批次和板卡分别保存报告与原始记录。以下为数据目录中的示例。
 
 ```
-~/Documents/Rockchip 物料验证/AZ08-DDR-20260826-105228/002-1.4-2207-350E-NA/
+AZ08-DDR-20260826-105228/002-1.4-2207-350E-NA/
     …-报告.md      验证报告
     run.json       完整记录
     logs/          板端原始日志
 ```
 
-亦可在软件内点击「打开报告」直接打开。
-
 ### 五、查阅以往批次
 
 <img src="Screenshots/history.png" width="820">
 
-记录保存在本地，退出软件不会丢失。可查看各板结论，或直接打开当时的报告。
+在控制台点击「以往批次」，展开批次即可查看各板结论、打开当时的报告。Linux 网页也可在此下载报告或完整归档。
 
 ---
 
@@ -117,7 +148,7 @@ macOS 上的 Rockchip 平台来料验证工具。将待测板置于 MASKROM 模�
 **待测板未出现在列表中**
 型号选择有误（列表仅显示型号匹配的板卡）；板卡未进入 MASKROM 模式；或该板已被其他工位占用。
 
-**首次打开提示「无法打开」**
+**Mac 首次打开提示「无法打开」**
 右键点击应用图标选择「打开」，或于「系统设置 → 隐私与安全性」中允许运行。
 
 **报告显示「未得结果」**
@@ -125,18 +156,3 @@ macOS 上的 Rockchip 平台来料验证工具。将待测板置于 MASKROM 模�
 
 **某型号缺少若干测试项**
 该型号不具备相应功能（如不支持眼图扫描），验证序列本身不含该项，报告中会写明原因。
-
-## Linux 核心开发验证
-
-当前阶段移植 `ValidationCore` 和 `rkval`。Linux CI 使用 Swift 6.4.4，先用模拟记录和脚本验证核心，不需要 USB 设备。
-
-```sh
-REPORT_DUMP="$PWD/.build/sample-run.json" swift test
-swift build -c release --product rkval --static-swift-stdlib
-bin=$(swift build -c release --show-bin-path)
-"$bin/rkval" report "$PWD/.build/sample-run.json"
-```
-
-Linux 运行时请保留 SwiftPM 生成的资源包，里面包含四个板端测试脚本。普通用户的归档根目录默认为 `${XDG_DATA_HOME:-$HOME/.local/share}/rockchip-validator`。systemd 服务可通过 `STATE_DIRECTORY` 指定归档根目录。
-
-`rkval devices` 只依赖 RockchipDDRTestUtilityCLI。完整验证还需要 rockchip-flash-tool-cli 和 ADB。Linux 优先从 `/usr/lib/rockchip-validator/` 查找两款独立工具，开发时可使用仓库内的 `Vendor/bin/`，ADB 默认使用 `/usr/bin/adb`。若显式设置 `RKVAL_TOOLS_DIR`，请使用绝对路径并将所需工具和 `tools.version` 放在同一目录，此时不会回落到其他目录。版本文件沿用一行一个工具的格式。
