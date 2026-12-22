@@ -21,7 +21,7 @@ packages.append(.package(url: "https://github.com/swift-server/swift-service-lif
 targets.append(.executableTarget(name: "ValidatorServer", dependencies: [
     "ValidationCore", "ValidationSession", .product(name: "Hummingbird", package: "hummingbird"),
     .product(name: "ServiceLifecycle", package: "swift-service-lifecycle"),
-]))
+], exclude: ["Public"]))
 excludedTests = ["DockAttentionTests.swift", "QuitGuardTests.swift", "QuitGuardWiringTests.swift"]
 #endif
 

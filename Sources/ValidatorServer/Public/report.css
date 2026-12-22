@@ -1,0 +1,64 @@
+#report {
+    --paper: #fff;
+    --rule: #d9dce1;
+    --fill: #f5f6f8;
+    --ink: #23262b;
+    color: var(--ink);
+    padding: 24px;
+    line-height: 1.6;
+    font-size: 14px;
+}
+@media (prefers-color-scheme: dark) {
+    #report {
+        --paper: #242426;
+        --rule: #48484b;
+        --fill: #303033;
+        --ink: #ededf0;
+    }
+}
+.report-sheet {
+    max-width: 1060px;
+    margin: auto;
+    padding: clamp(16px, 4vw, 48px);
+    background: var(--paper);
+    border-radius: 10px;
+    box-shadow: 0 1px 5px rgb(0 0 0 / 9%);
+    overflow-wrap: anywhere;
+}
+#report h1 { margin: 0 0 24px; font-size: 25px; line-height: 1.35; }
+#report h2 { margin: 32px 0 14px; font-size: 19px; }
+.report-table { overflow-x: auto; margin: 12px 0; }
+#report table { width: 100%; border-collapse: collapse; font-size: inherit; }
+#report th, #report td {
+    padding: 8px 12px;
+    border: 1px solid var(--rule);
+    text-align: left;
+    vertical-align: top;
+}
+#report th { background: var(--fill); white-space: nowrap; font-weight: 600; }
+#report td:first-child { white-space: nowrap; }
+#report th:first-child:nth-last-child(2) { width: 8em; }
+#report th:nth-child(2):nth-last-child(4) { width: 12%; }
+#report th:nth-child(3):nth-last-child(3) { width: 26%; }
+#report th:nth-child(4):nth-last-child(2) { width: 18%; }
+#report details { border-top: 1px solid var(--rule); }
+#report summary { cursor: pointer; padding: 12px 0; font-weight: 500; }
+#report details[open] { padding-bottom: 12px; }
+#report p { margin: 12px 0 6px; }
+#report blockquote { margin: 0; border-left: 3px solid var(--rule); padding: 3px 14px; }
+#report pre, #report code {
+    background: var(--fill);
+    font: 13px/1.55 ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+#report code { padding: 2px 4px; border-radius: 3px; }
+#report pre { overflow: auto; margin: 0; padding: 14px; border-radius: 6px; }
+@media (max-width: 720px) {
+    #report { padding: 0; }
+    #report th, #report td { padding: 6px 8px; }
+    #report table:has(th:nth-child(5)) { min-width: 680px; }
+}
+@media print {
+    #report, .report-sheet { color: black; padding: 0; background: white; box-shadow: none; }
+    #report tr { break-inside: avoid; }
+    #report pre { white-space: pre-wrap; }
+}

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="icon" href="./AppIcon.png">
+    <title>Rockchip 物料验证台</title>
+    <link rel="stylesheet" href="./console.css">
+    <link rel="stylesheet" href="./new-batch.css">
+    <link rel="stylesheet" href="./board.css">
+    <link rel="stylesheet" href="./summary.css">
+    <link rel="stylesheet" href="./history-page.css">
+    <link rel="stylesheet" href="./report.css">
+    <script type="module" src="./boot.mjs"></script>
+</head>
+<body>
+    <div id="console">
+        <header class="toolbar">
+            <div class="stats">
+                <span class="stat"><b class="count" id="running">0</b>进行中</span>
+                <span class="stat"><b class="count" id="finished">0</b>已结束</span>
+                <span class="stat"><b class="count" id="without-result">0</b>未得结果</span>
+            </div>
+            <a class="history" href="#history">以往批次</a>
+            <a class="start" id="start" href="#new-batch">开始验证</a>
+        </header>
+        <main id="content">
+            <div class="empty" id="empty">
+                <span>没有进行中的批次</span>
+                <span>将待测板置于 MASKROM 模式后，点「开始验证」</span>
+            </div>
+            <div class="batches" id="batches" hidden></div>
+        </main>
+    </div>
+    <div id="new-batch" hidden></div>
+    <div id="board" hidden></div>
+    <div id="history" hidden></div>
+    <article id="report" hidden></article>
+</body>
+</html>
