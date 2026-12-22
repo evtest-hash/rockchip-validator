@@ -16,6 +16,12 @@ testDependencies.append("RockchipValidator")
 // macOS uses the system CryptoKit. Avoid a package fetch on existing Mac builds.
 packages.append(.package(url: "https://github.com/apple/swift-crypto.git", exact: "3.15.1"))
 coreDependencies.append(.product(name: "Crypto", package: "swift-crypto"))
+packages.append(.package(url: "https://github.com/hummingbird-project/hummingbird.git", exact: "2.17.0"))
+packages.append(.package(url: "https://github.com/swift-server/swift-service-lifecycle.git", exact: "2.8.0"))
+targets.append(.executableTarget(name: "ValidatorServer", dependencies: [
+    "ValidationCore", "ValidationSession", .product(name: "Hummingbird", package: "hummingbird"),
+    .product(name: "ServiceLifecycle", package: "swift-service-lifecycle"),
+]))
 excludedTests = ["DockAttentionTests.swift", "QuitGuardTests.swift", "QuitGuardWiringTests.swift"]
 #endif
 
