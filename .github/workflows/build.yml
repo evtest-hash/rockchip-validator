@@ -1,102 +1,199 @@
-# The only workflow: builds the app on demand, and releases it when a tag says to.
-#
-# Nothing runs on a push to a branch or on a pull request. Building here means a universal binary
-# and a 40 MB tool fetch, which is not worth doing on every commit for a bench with one developer
-# who runs `swift test` locally. The consequence is stated plainly: a broken commit on main is not
-# caught by anything here until someone asks for a build.
 name: Build
-
 run-name: >-
-  ${{ startsWith(github.ref, 'refs/tags/v')
-      && format('release {0}', github.ref_name)
-      || format('package only, no release · {0}', github.ref_name) }}
+  ${{ github.event_name == 'push' && format('Release {0}', github.ref_name)
+      || format('Package {0} · {1}', inputs.version, github.ref_name) }}
 
 on:
-  push:
-    tags: ['v*']
-  # No inputs: a release requires a tag, and this trigger only ever packages.
   workflow_dispatch:
+    inputs:
+      version:
+        description: Candidate version (for example, 3.0.0-rc1)
+        type: string
+        required: true
+        default: '3.0.0-rc1'
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
 permissions:
-  contents: write        # required by gh release create; without it the call returns 403
+  contents: read
 
-concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: true
+env:
+  TZ: UTC
 
 jobs:
-  build:
-    # Newer than the deployment target on purpose: what a build may run on is decided by
-    # Package.swift's platforms floor, not by the runner. macos-14 was retired on 2026-11-02;
-    # the numbered image is kept so Xcode changes arrive deliberately.
-    runs-on: macos-15
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mac: ${{ steps.version.outputs.mac }}
+      deb: ${{ steps.version.outputs.deb }}
     steps:
-      # fetch-depth: 0 because build-app.sh stamps the version from git describe, which needs tags.
+      - id: version
+        name: Resolve the package versions
+        env:
+          CANDIDATE: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            version=${GITHUB_REF_NAME#v}
+          else
+            version=$CANDIDATE
+            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc[0-9]+$ ]]; then
+              echo "::error::Expected a candidate version such as 3.0.0-rc1"
+              exit 1
+            fi
+          fi
+          # Debian sorts ~rc1 before the corresponding stable version.
+          echo "mac=$version" >> "$GITHUB_OUTPUT"
+          echo "deb=${version/-rc/~rc}" >> "$GITHUB_OUTPUT"
+
+  macos:
+    needs: version
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      VALIDATOR_VERSION: ${{ needs.version.outputs.mac }}
+    steps:
       - uses: actions/checkout@v5
-        with: { fetch-depth: 0 }
-
-      - name: Toolchain versions, for tracing build drift
-        run: swift --version && xcodebuild -version
-
-      # The bundled tools are not in the repository: they are pinned in Packaging/tools.lock and
-      # fetched with their sha256 verified. Cached on that file, so a fetch happens only when a
-      # tool version changes.
-      - name: Cache bundled tools
-        uses: actions/cache@v4
+      - uses: actions/cache@v4
         with:
           path: Vendor/cache
-          key: tools-${{ hashFiles('Packaging/tools.lock') }}
-
-      # Runs without the bundled tools present, which is why it comes before the fetch: every
-      # verdict is exercised against scripted doubles, and no test needs a real tool or a board.
-      - name: Unit tests, which must pass before packaging
-        run: swift test
-
-      - name: Build the .app, universal
-        env:
-          # On a manual run github.ref_name is a branch name, so the stamp falls back to git describe.
-          VALIDATOR_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
-        run: ./Packaging/build-app.sh
-
-      - name: Verify signature, architectures and the declared floor
+          key: macos-tools-${{ hashFiles('Packaging/tools.lock') }}
+      - name: Test and render the shared DDR sample
         run: |
-          codesign --verify --deep --strict dist/RockchipValidator.app
-          lipo -archs dist/RockchipValidator.app/Contents/MacOS/RockchipValidator
-          plutil -p dist/RockchipValidator.app/Contents/Info.plist | grep -E 'Version|Minimum'
-
-      - name: Build the DMG
-        run: ./Packaging/make-dmg.sh
-
-      # The sha256 goes to the build log rather than the release page.
-      - name: Record the sha256 of the DMG
-        run: shasum -a 256 dist/*.dmg
-
-      - name: Read the version for artifact naming, taken from the app itself
-        id: ver
+          mkdir -p reference
+          REPORT_DUMP="$PWD/reference/run.json" swift test
+          swift build -c release --product rkval
+          bin=$(swift build -c release --show-bin-path)
+          "$bin/rkval" report reference/run.json > reference/macos.md
+      - name: Build and verify the universal app and DMG
         run: |
-          echo "v=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
-                    dist/RockchipValidator.app/Contents/Info.plist)" >> "$GITHUB_OUTPUT"
-
-      # Actions artifacts are always delivered as a zip, which contains the DMG.
-      - name: Upload the DMG as a build artifact, creating no release
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-        uses: actions/upload-artifact@v4
+          Packaging/build-app.sh
+          app=dist/RockchipValidator.app
+          codesign --verify --deep --strict "$app"
+          for exe in "$app/Contents/MacOS/RockchipValidator" "$app"/Contents/Helpers/*; do
+            lipo "$exe" -verify_arch arm64 x86_64
+          done
+          plist="$app/Contents/Info.plist"
+          test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$VALIDATOR_VERSION"
+          test "$(plutil -extract LSMinimumSystemVersion raw "$plist")" = 13.0
+          awk -F'|' '/^[a-z]/ {print $1, $2}' Packaging/tools.lock |
+            diff -u - "$app/Contents/Resources/tools.version"
+          Packaging/make-dmg.sh
+          hdiutil verify -quiet "dist/RockchipValidator-$VALIDATOR_VERSION.dmg"
+      - uses: actions/upload-artifact@v7
         with:
-          name: RockchipValidator-${{ steps.ver.outputs.v }}
-          path: dist/*.dmg
-          retention-days: 14        # a temporary artifact for bench verification
+          name: reference-report
+          path: reference/
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: RockchipValidator-macOS-${{ env.VALIDATOR_VERSION }}
+          path: dist/RockchipValidator-${{ env.VALIDATOR_VERSION }}.dmg
+          retention-days: 14
           if-no-files-found: error
 
-      # The release carries one DMG only.
-      - name: Create the release, with the DMG as its only asset
-        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+  linux:
+    needs: version
+    runs-on: ubuntu-24.04-arm
+    container: swift:6.4.4-trixie
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEB_VERSION: ${{ needs.version.outputs.deb }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install build dependencies and the matching Swift Wasm SDK
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends curl libcurl4-openssl-dev liblzma-dev libusb-1.0-0 libxml2-dev xz-utils
+          # Swift 6.4.4 can abort in _MultiHandle after a remote SDK install on ARM64.
+          sdk=swift-6.4.4-RELEASE_wasm.artifactbundle.tar.gz
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o "$sdk" "https://download.swift.org/swift-6.4.4-release/wasm-sdk/swift-6.4.4-RELEASE/$sdk"
+          echo "01e9c7af493f398d545050d5279901fff0fd9f3d0bd2fb345fd5ea862063a734  $sdk" | sha256sum -c -
+          swift sdk install "$PWD/$sdk"
+      - name: Test and build the server, rkval and browser app
+        run: |
+          REPORT_DUMP="$RUNNER_TEMP/linux.json" swift test
+          # The image defaults to gold, which does not support -z separate-code.
+          swift build -c release --static-swift-stdlib -Xswiftc -use-ld=bfd -Xlinker -z -Xlinker separate-code
+          Web/build.sh
+      - name: Package and check the ARM64 DEB
+        run: |
+          Packaging/fetch-tools.sh
+          bin=$(swift build -c release --show-bin-path)
+          Packaging/build-deb.sh "$bin" "$DEB_VERSION"
+          Packaging/debian/test.sh "dist/rockchip-validator_${DEB_VERSION}_arm64.deb"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: RockchipValidator-Linux-arm64-${{ env.DEB_VERSION }}
+          path: dist/rockchip-validator_${{ env.DEB_VERSION }}_arm64.deb
+          retention-days: 14
+          if-no-files-found: error
+
+  verify:
+    needs: [macos, linux]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v8
+        with:
+          name: reference-report
+          path: reference
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: RockchipValidator-Linux-*
+          merge-multiple: true
+          path: dist
+      - name: Install without Swift, compare reports and test the installed service
+        run: |
+          docker run --rm -i -e TZ -v "$PWD:/src:ro" -w /src debian:13-slim bash -eo pipefail <<'DEBIAN'
+          apt-get update -qq
+          apt-get install -y --no-install-recommends curl diffutils ./dist/rockchip-validator_*_arm64.deb
+          lib=/usr/lib/rockchip-validator
+          awk -F'|' '/^[a-z]/ && $1 != "android-platform-tools" {print $1, $2}' Packaging/tools.lock |
+            diff -u - "$lib/tools.version"
+          "$lib/RockchipDDRTestUtilityCLI" --help > /dev/null
+          "$lib/rockchip-flash-tool-cli" -version
+
+          # Check the installed Web assets before the smoke test substitutes its own fixtures.
+          source /etc/rockchip-validator/server.conf
+          export RKVAL_HOST RKVAL_PORT
+          "$lib/ValidatorServer" &
+          server=$!
+          curl -fsS --retry 5 --retry-connrefused --retry-delay 1 http://127.0.0.1/ -o /tmp/index.html
+          cmp Web/index.html /tmp/index.html
+          curl -fsS http://127.0.0.1/ValidatorWeb.wasm | cmp - /usr/share/rockchip-validator/web/ValidatorWeb.wasm
+          kill -TERM "$server"
+          wait "$server"
+          bash Tests/smoke-linux.sh /usr/bin/rkval /src/reference
+          bash Tests/smoke-server.sh "$lib/ValidatorServer"
+          DEBIAN
+
+  release:
+    needs: verify
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: RockchipValidator-*
+          merge-multiple: true
+          path: dist
+      - name: Publish both packages with the matching changelog
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ github.ref_name }}" \
-            --title "${{ github.ref_name }}" \
-            --generate-notes \
-            dist/*.dmg
-
-      - name: What this did not verify
-        run: echo "Compilation and unit tests only. No board is attached; hardware behaviour is unverified."
+          version=${GITHUB_REF_NAME#v}
+          awk -v tag="$GITHUB_REF_NAME" '/^## / { if (show) exit; show = ($2 == tag); next } show' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "::error::No changelog for $GITHUB_REF_NAME"; exit 1; }
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md \
+            "dist/RockchipValidator-$version.dmg" "dist/rockchip-validator_${version}_arm64.deb"
