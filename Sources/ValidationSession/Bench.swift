@@ -1,5 +1,8 @@
 import Foundation
 import ValidationCore
+#if os(macOS)
+import Combine
+#endif
 
 /// One board under validation, as the interface sees it.
 ///
@@ -8,53 +11,64 @@ import ValidationCore
 /// became a main-actor observable object and dragged every board's USB and adb work onto the main
 /// thread with it. The engine here does not know this type exists.
 @MainActor
-final class Bench: ObservableObject, Identifiable {
+package final class Bench: Identifiable {
+    #if os(macOS)
+    package let objectWillChange = ObservableObjectPublisher()
+    package var selection: Selection = .summary { willSet { willChange() } }
+    #endif
+
+    /// SwiftUI observes whole events rather than individual field assignments.
+    private func willChange() {
+        #if os(macOS)
+        objectWillChange.send()
+        #endif
+    }
 
     /// Sidebar selection within this board's pages.
-    enum Selection: Hashable {
+    package enum Selection: Hashable {
         case item(String)      // by code, so an index cannot drift
         case summary
     }
 
-    let id = UUID()
+    package let id = UUID()
     /// Addresses this board in maskrom: the tool's device id, whose first two parts name the socket.
-    let deviceID: String
+    package let deviceID: String
     /// What to run on it. Handed to the core, which runs exactly one board.
-    let plan: RunPlan
-    let model: BoardModel
-    let flow: ValidationFlow
-    let items: [TestItem]
+    package let plan: RunPlan
+    package let model: BoardModel
+    package let flow: ValidationFlow
+    package let items: [TestItem]
 
     /// Read from OTP during the first maskrom item; nil until then.
-    @Published var serial: String?
+    package private(set) var serial: String?
 
-    @Published var results: [String: ItemResult] = [:]
+    package private(set) var results: [String: ItemResult] = [:]
     /// Code of the running item; nil means nothing is.
-    @Published var runningCode: String?
-    @Published var selection: Selection = .summary
-    @Published var isFinished = false
+    package private(set) var runningCode: String?
+    package var isFinished = false
     /// The item the run stopped at, if it did.
-    @Published var terminatedAt: String?
+    package private(set) var terminatedAt: String?
     /// Whether this board has been seen in maskrom.
-    @Published var maskromSeen = false
+    package private(set) var maskromSeen = false
 
-    @Published var reportURL: URL?
-    @Published var reportError: String?
-    @Published var runFolder: URL?
-    @Published var startedAt: Date?
-    @Published var finishedAt: Date?
-    @Published var run: Run?
+    package var reportURL: URL? { willSet { willChange() } }
+    package var reportError: String? { willSet { willChange() } }
+    package var runFolder: URL? { willSet { willChange() } }
+    package var startedAt: Date?
+    package private(set) var finishedAt: Date?
+    package private(set) var run: Run?
     /// Set when the board could not be taken at all. Never a verdict.
-    @Published var refusedWhy: String?
+    package private(set) var refusedWhy: String?
 
     /// Progress inside a flashing item.
-    @Published private var step: StepProgress?
+    private var step: StepProgress?
+    private var stepChangedAt: Date?
     /// Progress inside a long-running item, including the stretches the board is away.
-    @Published private var long: LongTestProgress?
+    private var long: LongTestProgress?
     /// Which item the long progress belongs to.
     private var longCode: String?
 
-    init(deviceID: String, plan: RunPlan) {
+    package init(deviceID: String, plan: RunPlan) {
         self.deviceID = deviceID
         self.plan = plan
         self.model = plan.model
@@ -64,38 +78,32 @@ final class Bench: ObservableObject, Identifiable {
 
     // MARK: - What the views ask of it
 
-    var portChain: String { deviceID.split(separator: "-").prefix(2).joined(separator: "-") }
-    var title: String {
+    package var portChain: String { deviceID.split(separator: "-").prefix(2).joined(separator: "-") }
+    package var title: String {
         "\(model.displayName) · \(flow.displayName) · \(serial ?? "插座 \(portChain)")"
     }
-    func item(_ code: String) -> TestItem? { items.first { $0.code == code } }
-    func stepProgress(of code: String) -> StepProgress? { step?.code == code ? step : nil }
-    func longProgress(of code: String) -> LongTestProgress? { longCode == code ? long : nil }
+    package func item(_ code: String) -> TestItem? { items.first { $0.code == code } }
+    package func stepProgress(of code: String) -> StepProgress? { step?.code == code ? step : nil }
+    package func longProgress(of code: String) -> LongTestProgress? { longCode == code ? long : nil }
 
-    var totalDuration: TimeInterval? {
+    package var totalDuration: TimeInterval? {
         guard let startedAt, let finishedAt else { return nil }
         return finishedAt.timeIntervalSince(startedAt)
     }
 
-    var elapsedText: String {
-        guard let startedAt else { return "" }
-        return "已运行 \(formatDuration(Date().timeIntervalSince(startedAt)))。"
+    /// Only the write phase reports percent. The boot wait and long tests have their own clocks.
+    var stalledFlashDuration: TimeInterval? {
+        guard isRunning, let step, step.metric == .percent, step.code == runningCode,
+              TestItem.flashCodes.contains(step.code), let stepChangedAt else { return nil }
+        let elapsed = Date().timeIntervalSince(stepChangedAt)
+        return elapsed > Thresholds.flashIdleLimitSeconds ? elapsed : nil
     }
 
-    /// How long since the board last reported. Only asked of flashing; see `liveness`.
-    var idleText: String { formatDuration(long?.awayFor ?? 0) }
-
-    /// Only flashing has an opinion here. A long run is quiet by nature, and a board that is away
-    /// during one says so in its own progress line rather than being flagged as late.
-    var liveness: Liveness? {
-        guard let code = runningCode, item(code)?.isLongRunning == false else { return nil }
-        guard let away = long?.awayFor else { return .normal }
-        return away > Double(Thresholds.flashIdleLimitSeconds) ? .stalled : .normal
-    }
+    package var isFlashStalled: Bool { stalledFlashDuration != nil }
 
     // MARK: - Derived readings
 
-    func displayState(of code: String) -> ItemDisplayState {
+    package func displayState(of code: String) -> ItemDisplayState {
         if runningCode == code { return .running }
         if let r = results[code], let c = Conclusion.of(r) { return .done(c) }
         // Nothing recorded: either it is still to come, or the run ended before reaching it.
@@ -105,32 +113,19 @@ final class Bench: ObservableObject, Identifiable {
         return mine < now ? .notRun : .pending
     }
 
-    private func conclusions() -> [Conclusion] {
-        items.compactMap { results[$0.code].flatMap(Conclusion.of) }
-    }
-
-    var passedItems: [TestItem] {
+    package var passedItems: [TestItem] {
         items.filter { results[$0.code].flatMap(Conclusion.of) == .passed }
     }
-    var recordOnlyItems: [TestItem] {
+    package var recordOnlyItems: [TestItem] {
         items.filter { results[$0.code].flatMap(Conclusion.of) == .recordOnly }
     }
 
-    /// Whether this board is still being validated.
-    ///
-    /// One predicate, because three places ask it and they must not drift: the console's running
-    /// count, the Dock's "this batch is done", and the quit guard deciding whether Cmd+Q costs
-    /// anything. `refuse(_:)` marks a bench finished, so a board that never started is not running.
-    ///
-    /// Not derived from `ending`. That is a presentation type — it lives beside `ItemDisplayState`
-    /// and carries Chinese titles — and every other reader of it is a view. Basing the cheapest
-    /// lifecycle predicate on a display enum's case list points the dependency the wrong way:
-    /// `cee62d6` removed a case from `Ending`, and would have been removing it from under this.
-    var isRunning: Bool { !isFinished }
+    /// Shared by the console, batch completion and the Mac quit guard.
+    package var isRunning: Bool { !isFinished }
 
     /// Where the run got to. A manual stop and a defect are never merged: one is the operator's
     /// action, the other a statement about the board.
-    var ending: Ending {
+    package var ending: Ending {
         if let refusedWhy { return .noResult(refusedWhy) }
         guard !isRunning else { return .running }
         if let stopped = run?.stoppedAt {
@@ -142,10 +137,18 @@ final class Bench: ObservableObject, Identifiable {
 
     // MARK: - Taking events
 
-    func apply(_ event: RunEvent) {
+    private func clearProgress() {
+        step = nil
+        stepChangedAt = nil
+        long = nil
+        longCode = nil
+    }
+
+    package func apply(_ event: RunEvent, at now: Date = Date()) {
+        willChange()
         switch event {
         case .waitingForBoard:
-            startedAt = startedAt ?? Date()
+            startedAt = startedAt ?? now
         case let .boardBound(serial, _):
             self.serial = serial
             // The identity the board reports over adb is not kept here: nothing on screen shows it,
@@ -153,14 +156,15 @@ final class Bench: ObservableObject, Identifiable {
             maskromSeen = true
         case let .itemStarted(item):
             runningCode = item.code
-            step = nil; long = nil; longCode = nil
-            startedAt = startedAt ?? Date()
+            clearProgress()
+            startedAt = startedAt ?? now
             maskromSeen = true
         case let .itemFinished(item, result):
             results[item.code] = result
             runningCode = nil
-            step = nil; long = nil; longCode = nil
+            clearProgress()
         case let .step(s):
+            if step != s { stepChangedAt = now }
             step = s
         case let .longTest(code, p):
             longCode = code
@@ -169,18 +173,19 @@ final class Bench: ObservableObject, Identifiable {
             self.run = run
             serial = run.board.serial ?? serial
             terminatedAt = run.stoppedAt
-            finishedAt = Date()
+            finishedAt = now
             isFinished = true
             runningCode = nil
-            step = nil; long = nil; longCode = nil
+            clearProgress()
         }
     }
 
-    /// This window refused to start the board, so it shows with a reason and no record.
+    /// The session refused to start the board, so it shows with a reason and no record.
     ///
     /// Nothing ran, so there is nothing to write: a report for a board that never started would be
     /// a document about nothing. The console and the summary read this through `ending`.
-    func refuse(_ why: String) {
+    package func refuse(_ why: String) {
+        willChange()
         refusedWhy = why
         isFinished = true
         finishedAt = Date()
@@ -192,32 +197,24 @@ final class Bench: ObservableObject, Identifiable {
 /// A batch groups work. It is not a unit of result — every board carries its own, and there is no
 /// such thing as a batch verdict.
 @MainActor
-final class Batch: ObservableObject, Identifiable {
+package final class Batch: Identifiable {
 
-    let id = UUID()
-    let batchID: String
-    let model: BoardModel
-    let flow: ValidationFlow
-    let items: [TestItem]
-    let burninPhases: Set<BurninPhase>
-    let folder: URL?
-    let scale: RunScale
-    let startedAt: Date
+    package let id = UUID()
+    package let batchID: String
+    package let model: BoardModel
+    package let flow: ValidationFlow
+    package let folder: URL?
     /// Formatted once: the console redraws every second and this cannot change.
-    let startedText: String
-    @Published var benches: [Bench]
+    package let startedText: String
+    package let benches: [Bench]
 
-    init(batchID: String, model: BoardModel, flow: ValidationFlow, items: [TestItem],
-         burninPhases: Set<BurninPhase>, deviceIDs: [String], folder: URL?,
-         scale: RunScale = .default, image: PreparedImage? = nil) {
+    package init(batchID: String, model: BoardModel, flow: ValidationFlow, items: [TestItem],
+                 burninPhases: Set<BurninPhase>, deviceIDs: [String], folder: URL?,
+                 scale: RunScale = .default, image: PreparedImage? = nil) {
         self.batchID = batchID
         self.model = model
         self.flow = flow
-        self.items = items
-        self.burninPhases = burninPhases
         self.folder = folder
-        self.scale = scale
-        self.startedAt = Date()
         self.startedText = operatorStamp.string(from: Date())
         self.benches = deviceIDs.map { id in
             Bench(deviceID: id,
@@ -227,11 +224,16 @@ final class Batch: ObservableObject, Identifiable {
         }
     }
 
-    func bench(_ deviceID: String) -> Bench? {
+    package func bench(_ deviceID: String) -> Bench? {
         benches.first { $0.deviceID == deviceID }
     }
 
-    var finishedCount: Int { benches.filter(\.isFinished).count }
-    var isRunning: Bool { benches.contains(where: \.isRunning) }
+    package var finishedCount: Int { benches.filter(\.isFinished).count }
+    package var isRunning: Bool { benches.contains(where: \.isRunning) }
 
 }
+
+#if os(macOS)
+extension Bench: ObservableObject {}
+extension Batch: ObservableObject {}
+#endif

@@ -1,3 +1,4 @@
+import ValidationSession
 import SwiftUI
 import ValidationCore
 
@@ -28,19 +29,6 @@ struct StatusMark: View {
             .font(.system(size: size))
             .foregroundStyle(color)
             .frame(width: size + 3, height: size + 3)
-    }
-}
-
-extension ItemDisplayState {
-    /// Short label for accessibility announcements and text contexts.
-    var accessibilityLabel: String {
-        switch self {
-        case .pending: return "未开始"
-        case .running: return "正在执行"
-        case .notRun:  return "未执行"
-        case let .done(outcome):
-            return outcome.label
-        }
     }
 }
 

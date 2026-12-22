@@ -1,3 +1,4 @@
+import ValidationSession
 import AppKit
 import ValidationCore
 

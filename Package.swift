@@ -5,12 +5,12 @@ import PackageDescription
 // the headless entry point on both hosts. Neither belongs in the core.
 var packages: [Package.Dependency] = []
 var coreDependencies: [Target.Dependency] = []
-var testDependencies: [Target.Dependency] = ["ValidationCore"]
+var testDependencies: [Target.Dependency] = ["ValidationCore", "ValidationSession"]
 var targets: [Target] = []
 var excludedTests: [String] = []
 
 #if os(macOS)
-targets.append(.executableTarget(name: "RockchipValidator", dependencies: ["ValidationCore"]))
+targets.append(.executableTarget(name: "RockchipValidator", dependencies: ["ValidationCore", "ValidationSession"]))
 testDependencies.append("RockchipValidator")
 #elseif os(Linux)
 // macOS uses the system CryptoKit. Avoid a package fetch on existing Mac builds.
@@ -22,6 +22,8 @@ excludedTests = ["DockAttentionTests.swift", "QuitGuardTests.swift", "QuitGuardW
 targets += [
     .target(name: "ValidationCore", dependencies: coreDependencies,
             resources: [.copy("Resources/payloads")]),
+    .target(name: "ValidationSession", dependencies: ["ValidationCore"]),
+    .testTarget(name: "ValidationSessionTests", dependencies: ["ValidationSession", "ValidationCore"]),
     .executableTarget(name: "rkval", dependencies: ["ValidationCore"]),
     .testTarget(name: "ValidationCoreTests", dependencies: testDependencies, exclude: excludedTests),
 ]

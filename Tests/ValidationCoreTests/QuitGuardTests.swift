@@ -1,3 +1,4 @@
+import ValidationSession
 import XCTest
 @testable import RockchipValidator
 @testable import ValidationCore

@@ -1,3 +1,4 @@
+import ValidationSession
 import SwiftUI
 import ValidationCore
 
@@ -52,14 +53,14 @@ struct NewBatchView: View {
             // A hand-written two-row layout rather than Form with .formStyle.
             VStack(spacing: 14) {
                 pickerRow("型号") {
-                    Picker("", selection: $app.model) {
+                    Picker("", selection: $app.selection.model) {
                         ForEach(BoardModel.catalog) { m in
                             Text(m.displayName).tag(m)
                         }
                     }
                 }
                 pickerRow("流程") {
-                    Picker("", selection: $app.flow) {
+                    Picker("", selection: $app.selection.flow) {
                         ForEach(ValidationFlow.allCases) { f in
                             Text(f.displayName).tag(f)
                         }
@@ -85,10 +86,10 @@ struct NewBatchView: View {
     /// What the batch will occupy, stated before the operator can start it.
     private var cost: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label(app.estimatedDuration, systemImage: "clock")
+            Label(app.selection.estimatedDuration, systemImage: "clock")
                 .font(.callout)
                 .foregroundStyle(.secondary)
-            if app.hasLongRun {
+            if app.selection.hasLongRun {
                 Label("测试期间请保持电脑开机，不要合上盖子",
                       systemImage: "bolt.horizontal.circle")
                     .font(.callout)
@@ -176,7 +177,7 @@ struct NewBatchView: View {
                 }
                 .keyboardShortcut(.defaultAction)
                 // A second press would start a second download and a second batch.
-                .disabled(app.resolvedItems.isEmpty || app.confirmed.isEmpty
+                .disabled(app.selection.resolvedItems.isEmpty || app.confirmed.isEmpty
                           || app.imageFetch != nil)
             }
         }
@@ -210,7 +211,7 @@ struct NewBatchView: View {
                     Image(systemName: "cable.connector.slash").foregroundStyle(.secondary)
                     Text(app.isScanning && app.attached.isEmpty
                          ? "正在检测设备"
-                         : "未检测到可用的 \(app.model.code)，请将待测板置于 MASKROM 模式")
+                         : "未检测到可用的 \(app.selection.model.code)，请将待测板置于 MASKROM 模式")
                         .foregroundStyle(.secondary)
                 }
                 .font(.callout)
@@ -239,7 +240,7 @@ struct NewBatchView: View {
             Text("插座 \(device.socket)")
                 .font(.system(.body, design: .monospaced))
             Spacer(minLength: 8)
-            Text(app.model.chip)
+            Text(app.selection.model.chip)
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
@@ -257,10 +258,7 @@ struct NewBatchView: View {
     /// different set than the rows above it.
     private var claimedNote: String {
         let (claimed, others) = app.excludedCounts
-        var parts: [String] = []
-        if others > 0  { parts.append("\(others) 块其它型号") }
-        if claimed > 0 { parts.append("\(claimed) 块已在其它批次中") }
-        return parts.isEmpty ? "" : "另有 " + parts.joined(separator: "、") + "，不在本批次候选内"
+        return BatchSelection.claimedNote(claimed: claimed, others: others)
     }
 
     /// Polls only while configuring; a running batch must not have the tool called under it.
@@ -275,9 +273,9 @@ struct NewBatchView: View {
 
     /// Everything is selected by default.
     private var itemChecklist: some View {
-        let all = TestItem.items(for: app.flow, model: app.model)
+        let all = TestItem.items(for: app.selection.flow, model: app.selection.model)
         // TestItem.optionalItems is used rather than filtering in place.
-        let optional = TestItem.optionalItems(for: app.flow, model: app.model)
+        let optional = TestItem.optionalItems(for: app.selection.flow, model: app.selection.model)
         // An implied item takes no top-level row; it is indented under the item implying it.
         let rows = all.filter { $0.impliedBy == nil }
         return VStack(alignment: .leading, spacing: 1) {
@@ -287,16 +285,15 @@ struct NewBatchView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button("全选") {
-                    app.picked = Set(optional.map(\.code))
-                    app.burninPhases = Set(BurninPhase.allCases)
+                    app.selection.picked = Set(optional.map(\.code))
+                    app.selection.burninPhases = Set(BurninPhase.allCases)
                 }
                 .buttonStyle(.link)
                 .font(.caption)
                 // Disabled when there is nothing left to select. It used to be disabled unless the
                 // run counted as 抽测, which tied a button's availability to a judgement about the
                 // run rather than to what the button would do.
-                .disabled(app.picked == Set(optional.map(\.code))
-                          && app.burninPhases.count == BurninPhase.allCases.count)
+                .disabled(app.selection.allSelected)
             }
             ForEach(rows) { item in
                 // A divider between the mandatory and optional groups makes it clear why the first.
@@ -305,7 +302,7 @@ struct NewBatchView: View {
                 }
                 itemRow(item)
                 // The three T06 phases are indented under it.
-                if item.code == "T06", app.picked.contains("T06") {
+                if item.code == "T06", app.selection.picked.contains("T06") {
                     ForEach(BurninPhase.allCases) { phase in
                         phaseRow(phase)
                     }
@@ -313,7 +310,7 @@ struct NewBatchView: View {
                 // An implied item, E06 following E05, indented in the same way.
                 ForEach(all.filter { implied in
                     implied.impliedBy == item.code
-                        && app.resolvedItems.contains { $0.code == implied.code }
+                        && app.selection.resolvedItems.contains { $0.code == implied.code }
                 }) { implied in
                     impliedRow(implied, by: item)
                 }
@@ -342,21 +339,17 @@ struct NewBatchView: View {
     private func scaleField(_ item: TestItem) -> some View {
         switch item.code {
         case "T06":
-            amountPicker(Binding(get: { app.scale.burninSeconds },
-                                 set: { app.setScale(\.burninSeconds, $0) }),
-                         options: [(43_200, "12 小时/段（默认）"), (21_600, "6 小时/段"),
-                                   (7_200, "2 小时/段"), (1_800, "30 分钟/段"),
-                                   (600, "10 分钟/段"), (60, "1 分钟/段")])
+            amountPicker(Binding(get: { app.selection.scale.burninSeconds },
+                                 set: { app.selection.setScale(\.burninSeconds, $0) }),
+                         options: BatchSelection.burninAmounts)
         case "T07", "T08":
-            amountPicker(Binding(get: { app.scale.cycles },
-                                 set: { app.setScale(\.cycles, $0) }),
-                         options: [(3_000, "3000 次（默认）"), (1_000, "1000 次"),
-                                   (300, "300 次"), (100, "100 次"), (20, "20 次"), (5, "5 次")])
+            amountPicker(Binding(get: { app.selection.scale.cycles },
+                                 set: { app.selection.setScale(\.cycles, $0) }),
+                         options: BatchSelection.cycleAmounts)
         case "E05":
-            amountPicker(Binding(get: { app.scale.emmcTargetN },
-                                 set: { app.setScale(\.emmcTargetN, $0) }),
-                         options: [(20, "20 次全盘写（默认）"), (10, "10 次"),
-                                   (5, "5 次"), (2, "2 次"), (1, "1 次")])
+            amountPicker(Binding(get: { app.selection.scale.emmcTargetN },
+                                 set: { app.selection.setScale(\.emmcTargetN, $0) }),
+                         options: BatchSelection.emmcAmounts)
         default:
             if item.isRecordOnly {
                 Text("仅记录").font(.callout).foregroundStyle(.secondary)
@@ -374,9 +367,9 @@ struct NewBatchView: View {
     }
 
     private func itemRow(_ item: TestItem) -> some View {
-        let locked = TestItem.isLocked(item, picked: app.picked,
-                                       flow: app.flow, model: app.model)
-        let isOn = locked || app.picked.contains(item.code)
+        let locked = TestItem.isLocked(item, picked: app.selection.picked,
+                                       flow: app.selection.flow, model: app.selection.model)
+        let isOn = locked || app.selection.picked.contains(item.code)
         return HStack(spacing: 10) {
             // Only this half responds to a click. The stepper beside it is a control of its own, and
             // with the tap gesture on the whole row, nudging an amount also unticked the item — the
@@ -399,10 +392,10 @@ struct NewBatchView: View {
             .onTapGesture {
                 // A locked item does not respond to a click.
                 guard !locked else { return }
-                if app.picked.contains(item.code) {
-                    app.picked.remove(item.code)
+                if app.selection.picked.contains(item.code) {
+                    app.selection.picked.remove(item.code)
                 } else {
-                    app.picked.insert(item.code)
+                    app.selection.picked.insert(item.code)
                 }
             }
             .help(locked ? lockReason(item) : "点击选择是否执行本项")
@@ -443,7 +436,7 @@ struct NewBatchView: View {
     }
 
     private func phaseRow(_ phase: BurninPhase) -> some View {
-        let isOn = app.burninPhases.contains(phase)
+        let isOn = app.selection.burninPhases.contains(phase)
         return HStack(spacing: 10) {
             Image(systemName: isOn ? "checkmark.square.fill" : "square")
                 .font(.system(size: 15))
@@ -452,7 +445,7 @@ struct NewBatchView: View {
             Spacer(minLength: 8)
             // The amount the operator set, not the compiled-in standard. This read the constant
             // and so kept saying 12 小时 while the field above it said something else.
-            Text(TestItem.hoursText(app.scale.burninSeconds))
+            Text(TestItem.hoursText(app.selection.scale.burninSeconds))
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
         }
@@ -461,8 +454,8 @@ struct NewBatchView: View {
         .frame(height: 26)
         .contentShape(Rectangle())
         .onTapGesture {
-            if isOn { app.burninPhases.remove(phase) }
-            else    { app.burninPhases.insert(phase) }
+            if isOn { app.selection.burninPhases.remove(phase) }
+            else    { app.selection.burninPhases.insert(phase) }
         }
         .help(phase.detail)
     }

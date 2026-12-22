@@ -27,7 +27,10 @@ echo "==> fetching bundled tools, versions pinned by Packaging/tools.lock, sha25
 "$ROOT/Packaging/fetch-tools.sh"
 
 echo "==> building universal, arm64 and x86_64, release"
-swift build -c release --arch arm64 --arch x86_64 --package-path "$ROOT"
+# Xcode 15.2 omits the package name in multi-architecture builds. Shared
+# declarations with package access need the same name across all targets.
+swift build -c release --arch arm64 --arch x86_64 --package-path "$ROOT" \
+    -Xswiftc -package-name -Xswiftc RockchipValidator
 
 PRODUCTS="$ROOT/.build/apple/Products/Release"
 BIN="$PRODUCTS/RockchipValidator"

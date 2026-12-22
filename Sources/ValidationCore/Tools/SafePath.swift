@@ -12,7 +12,7 @@ import Foundation
 /// Rejection, not repair: an unusable value returns nil rather than being stripped down to
 /// something usable. Stripping would let two different serials collapse into one folder, which
 /// silently mixes two boards' evidence — worse than refusing.
-enum SafePath {
+package enum SafePath {
 
     /// Characters allowed in a component built from an outside value.
     ///
@@ -23,7 +23,7 @@ enum SafePath {
                                    + "0123456789._-")
 
     /// One path component, or nil if the value cannot safely name anything.
-    static func component(_ raw: String, maxLength: Int = 64) -> String? {
+    package static func component(_ raw: String, maxLength: Int = 64) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= maxLength,
               trimmed != ".", trimmed != "..",
@@ -37,7 +37,7 @@ enum SafePath {
     /// Defence in depth behind `component`: it catches a component this type failed to reject and
     /// anything a caller assembled by another route. Compared with a trailing separator so that a
     /// sibling directory sharing a prefix — `…/archive-evil` next to `…/archive` — is not accepted.
-    static func isContained(_ url: URL, in root: URL) -> Bool {
+    package static func isContained(_ url: URL, in root: URL) -> Bool {
         let base = root.standardizedFileURL.resolvingSymlinksInPath().path
         let target = url.standardizedFileURL.resolvingSymlinksInPath().path
         guard target != base else { return true }

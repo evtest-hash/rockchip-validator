@@ -1,3 +1,4 @@
+import ValidationSession
 import SwiftUI
 import ValidationCore
 
@@ -77,7 +78,7 @@ private struct BatchRow: View {
                 Text(batch.runs.count > 1 ? "\(batch.runs.count) 块板" : "1 块板")
                     .font(.callout).foregroundStyle(.secondary)
                 Spacer()
-                Text(tally).font(.callout)
+                Text(historyTally(batch.runs.map(\.run))).font(.callout)
             }
             .padding(.horizontal, 13)
             .padding(.vertical, 10)
@@ -91,16 +92,6 @@ private struct BatchRow: View {
         }
         .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.025)))
         .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.primary.opacity(0.12)))
-    }
-
-    /// Boards, not items: at this zoom the question is how many boards came out how.
-    private var tally: String {
-        let bad = batch.runs.filter { !$0.run.notPassedItems.isEmpty || $0.run.stoppedAt != nil }
-        let short = batch.runs.filter { $0.run.notPassedItems.isEmpty && $0.run.stoppedAt == nil
-                                     && !$0.run.notRunItems.isEmpty }
-        if !bad.isEmpty { return "❌ \(bad.count) 块不合格" }
-        if !short.isEmpty { return "⚠️ \(short.count) 块未跑完" }
-        return "✅ \(batch.runs.count) 块通过"
     }
 }
 

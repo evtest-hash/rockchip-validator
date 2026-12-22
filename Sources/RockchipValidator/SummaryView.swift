@@ -1,3 +1,4 @@
+import ValidationSession
 import SwiftUI
 import ValidationCore
 
@@ -26,24 +27,11 @@ struct SummaryView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(bench.ending.title)
                 .font(.system(size: 21, weight: .medium))
-            Text(subtitle)
+            Text(bench.subtitle)
                 .font(.callout)
                 .foregroundStyle(.secondary)
             Divider()
         }
-    }
-
-    private var subtitle: String {
-        var parts: [String] = ["\(bench.model.displayName) · \(bench.flow.displayName)"]
-        if let s = bench.startedAt {
-            parts.append("\(operatorStamp.string(from: s)) 起")
-        }
-        if let d = bench.totalDuration {
-            parts.append("历时 \(formatDuration(d))")
-        } else if let s = bench.startedAt {
-            parts.append("已运行 \(formatDuration(Date().timeIntervalSince(s)))")
-        }
-        return parts.joined(separator: " · ")
     }
 
     // MARK: - Two-part verdict

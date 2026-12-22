@@ -1,5 +1,6 @@
 import SwiftUI
 import ValidationCore
+import ValidationSession
 import Combine
 
 /// The console: every batch at once. Home screen of the application.
@@ -149,7 +150,7 @@ private struct BoardRow: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            Button { onOpen(processTarget) } label: {
+            Button { onOpen(bench.processTarget) } label: {
                 HStack(spacing: 14) {
                     Text(bench.serial ?? "插座 \(bench.portChain)")
                         .font(.system(.body, design: .monospaced))
@@ -157,7 +158,7 @@ private struct BoardRow: View {
                         .foregroundStyle(bench.serial == nil ? .secondary : .primary)
                     stateCell
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Chip(text: chip.0, color: chip.1)
+                    Chip(text: bench.chipTitle, color: chipColor)
                         .frame(width: 92, alignment: .leading)
                 }
                 .padding(.leading, 14)
@@ -180,78 +181,29 @@ private struct BoardRow: View {
         .padding(.trailing, 14)
     }
 
-    /// Where the row lands: what the board is doing, or where it stopped.
-    private var processTarget: Bench.Selection {
-        if let code = bench.runningCode { return .item(code) }
-        if let code = bench.terminatedAt { return .item(code) }
-        if let last = bench.items.last(where: { bench.results[$0.code] != nil }) {
-            return .item(last.code)
-        }
-        return .summary
-    }
-
     @ViewBuilder
     private var stateCell: some View {
         if bench.isFinished {
-            Text(finishedText).foregroundStyle(.secondary)
+            Text(bench.stateText).foregroundStyle(.secondary)
         } else {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small).scaleEffect(0.7)
-                Text(runningText).foregroundStyle(livenessTint)
+                Text(bench.stateText).foregroundStyle(livenessTint)
             }
-        }
-    }
-
-    private var runningText: String {
-        guard let code = bench.runningCode, let item = bench.item(code) else {
-            return bench.maskromSeen ? "准备中" : "等待设备"
-        }
-        let head = "\(code) \(item.title)"
-        // Only flashing reports liveness; a long run is expected to be quiet.
-        switch bench.liveness {
-        case .late, .stalled: return head + " · 最后活跃 \(bench.idleText)"
-        case .normal, nil:    return head
         }
     }
 
     /// Only an idle flash is coloured, and only because flashing is the one item where an idle
     /// host clock means anything. Slow-but-reporting is stated, not flagged.
     private var livenessTint: Color {
-        bench.liveness == .stalled ? .red : .secondary
+        bench.isFlashStalled ? .red : .secondary
     }
 
-    /// The one-line fact under the chip: how the run ended, and how long it took.
-    ///
-    /// This is where "it stopped at T06" belongs — a fact about the run. The chip above stays at
-    /// 已结束 for it, because what T06 found is the report's business, not this row's.
-    private var finishedText: String {
-        let took = bench.totalDuration.map { " · 历时 \(formatDuration($0))" } ?? ""
+    private var chipColor: Color {
         switch bench.ending {
-        case let .failed(at):   return "在 \(at) 得出结论后结束\(took)"
-        case let .noResult(at): return "未得结果，中止于 \(at)\(took)"
-        case .completed, .running:
-            return took.isEmpty ? "执行完毕" : "跑完全部选定项\(took)"
-        }
-    }
-
-    /// Where this bench's run got to — never what its material amounts to.
-    ///
-    /// A finished run says 已结束 whether or not the automation found something. Both mean the same
-    /// thing here: the flow did its job and the report is ready for whoever holds the requirements
-    /// table. Which way that report reads is theirs to decide, and putting 失败 on this row would be
-    /// this software claiming a material verdict it is not responsible for.
-    ///
-    /// The two that are not just "done" are the two an operator acts on: no result was produced, so
-    /// it may be worth investigating or re-running; or they stopped it themselves.
-    ///
-    /// A long run never reaches the idle branch: it has no liveness, because being quiet is what a
-    /// twelve-hour memory test looks like. It ends on a terminal marker or its budget instead.
-    private var chip: (String, Color) {
-        switch bench.ending {
-        case .running:
-            return bench.liveness == .stalled ? ("刷写无进度", .red) : ("验证中", .secondary)
-        case .noResult:             return ("未得结果", .orange)
-        case .completed, .failed:   return ("已结束", .green)
+        case .running:            return livenessTint
+        case .noResult:           return .orange
+        case .completed, .failed: return .green
         }
     }
 }
