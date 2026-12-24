@@ -37,6 +37,22 @@ enum ScriptedBench {
         return lines.joined(separator: "\n")
     }
 
+    /// Deliver one new marker per successful probe, including the last return.
+    static func replayReboots(on board: ScriptedBoardSession, clock: SimClock) {
+        let path = "/userdata/az0x-ddr/t08_reboot/progress.log"
+        let lines = t08Log.split(separator: "\n")
+        board.files[path] = lines.prefix(2).joined(separator: "\n")
+        let start = clock.now
+        var next = 2
+        board.online = { [weak board] in
+            guard next < lines.count else { return true }
+            clock.advance(by: start + Double(next - 1) * 20 - clock.now)
+            board?.files[path]?.append("\n" + lines[next])
+            next += 1
+            return true
+        }
+    }
+
     static func board(t06Defect: Bool = false,
                               t05Missing: Bool = false) -> ScriptedBoardSession {
         let b = ScriptedBoardSession()
@@ -47,12 +63,12 @@ enum ScriptedBench {
             "\(t06)/scale_ok": "132",
             "\(t06)/scale_prog": "1050 100 2112000000\n1060 132 1560000000",
             "\(t07)/progress.log": t07Log,
+            "\(t07)/pid": "1707",
             "\(t08)/progress.log": t08Log,
             // Plain `cat <path>` reads go to the file table, not to `answers`.
             "/sys/class/devfreq/dmc/available_frequencies": "528000000 1068000000 2112000000",
             "/sys/class/devfreq/dmc/cur_freq": "2112000000",
         ]
-        let bootStamps = (1...3_000).map { String(1000 + $0 * 20) }.joined(separator: "\n")
         b.answers = [
             // T05
             ("echo userspace >", ""), ("echo 2112000000 >", ""), ("echo dmc_ondemand >", ""),
@@ -93,9 +109,9 @@ enum ScriptedBench {
             ("grep -c Loop \(t06)/mtB.log", "5"),
             ("grep -c Loop \(t06)/mtC.log", "7"),
             // T07
+            ("[ -d /proc/1707 ]", "yes"),
             ("/sys/power/suspend_stats", "success: 3101\nfail: 0"),
             // T08
-            ("awk '{print $1}'", bootStamps),
             ("echo manual >", ""),
             ("[ -f /etc/init.d/S99-az0x-reboot ]", "yes"),
             ("pstore/console-ramoops-0", ""),

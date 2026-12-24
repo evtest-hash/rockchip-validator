@@ -30,6 +30,18 @@ public enum Execution: Equatable, Codable {
     /// retrying is the reading.
     case invalid(String)
 
+    // The next item cannot safely start on an unverified boot or alongside an unknown process.
+    static let missingStartBoot = Execution.interrupted("测试前读不到板端 boot_id，无法判断是否意外重启")
+    static let unconfirmedStart = Execution.interrupted(
+        "启动板端测试后，无法在 \(Thresholds.startupGraceSeconds)s 内确认同一次启动的进度")
+    static let uncertainRebootOrder = Execution.invalid("首次读到终止记录时板端已重启，无法确认测试结束与重启的先后")
+    static let payloadStatusLost = Execution.interrupted(
+        "连续超过 \(Thresholds.maxOfflineSeconds)s 无法通过 adb 确认板端测试状态")
+
+    var boardUnavailable: Bool {
+        self == .missingStartBoot || self == .unconfirmedStart || self == .payloadStatusLost
+    }
+
     public var isCompleted: Bool { self == .completed }
 
     /// Why it did not run properly, or nil when it did.
@@ -61,6 +73,7 @@ public enum Flow: Equatable {
     public static func after(_ r: ItemResult, item: TestItem) -> Flow {
         if case .notPassed = r.verdict { return .stop }
         guard let execution = r.execution else { return .cont }
+        if execution.boardUnavailable || execution == .uncertainRebootOrder { return .stop }
         return execution.isCompleted || !item.gatesRest ? .cont : .stop
     }
 }

@@ -9,6 +9,10 @@ struct BoardTest {
     let payload: String
     /// Source of monotonic time and delays for the three loops below. Production passes nothing.
     var clock: any RunClock = SystemClock()
+    /// Includes the startup and final rescue reads, which can be the only sighting of a boot.
+    var onProgressRead: ((String, ClosedRange<TimeInterval>) -> Void)?
+    /// T07 and E05 launch one process whose PID is meaningful only on this boot.
+    var expectedBootID: String?
 
     /// One `cat`, with the command's success kept apart from its output.
     ///
@@ -17,6 +21,7 @@ struct BoardTest {
     struct ReadOutcome {
         let text: String
         let ok: Bool
+        var bootID: String? = nil
     }
 
     func read(_ name: String, timeout: TimeInterval = 60) async -> String {
@@ -24,14 +29,40 @@ struct BoardTest {
     }
 
     func readOutcome(_ name: String, timeout: TimeInterval = 60) async -> ReadOutcome {
+        let observer = name == "progress.log" ? onProgressRead : nil
+        let start = observer == nil ? 0 : clock.continuousNow
         let r = await adb.sh("cat \(directory)/\(name) 2>/dev/null", timeout: timeout)
-        return ReadOutcome(
-            text: r.ok ? r.stdout.trimmingCharacters(in: .whitespacesAndNewlines) : "",
-            ok: r.ok)
+        guard r.ok, name != "progress.log" || !r.outputTruncated else {
+            return ReadOutcome(text: "", ok: false)
+        }
+        let text = r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.isEmpty {
+            observer?(text, start...clock.continuousNow)
+        }
+        return ReadOutcome(text: text, ok: true)
     }
 
     func clean() async {
         _ = await adb.sh("rm -rf \(directory); sync")
+    }
+
+    /// One adb shell per sample. A reconnected board can still have the old
+    /// progress file, or no file at all. In both cases we need its current boot.
+    private func progress(timeout: TimeInterval = 60) async -> ReadOutcome {
+        guard expectedBootID != nil else {
+            return await readOutcome("progress.log", timeout: timeout)
+        }
+        let path = "\(directory)/progress.log"
+        let result = await adb.sh("cat /proc/sys/kernel/random/boot_id && "
+            + "if [ -r \(path) ]; then cat \(path) 2>/dev/null; fi",
+            timeout: min(timeout, Thresholds.progressReadTimeoutSeconds))
+        guard result.ok, !result.outputTruncated,
+              let split = result.stdout.firstIndex(where: \.isNewline) else {
+            return ReadOutcome(text: "", ok: false)
+        }
+        let boot = result.stdout[..<split].trimmingCharacters(in: .whitespaces)
+        let log = result.stdout[split...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return ReadOutcome(text: log, ok: !boot.isEmpty, bootID: boot)
     }
 
     // MARK: - Start
@@ -44,9 +75,9 @@ struct BoardTest {
     /// for T06, cycles for T07 and T08, equivalent full-device writes for E05. It was called
     /// `durationSeconds` while three of the four happened to be seconds, which E05 already
     /// contradicted.
-    func start(bound: Int, extraArgs: String = "") async -> Bool {
+    func start(bound: Int, extraArgs: String = "") async -> ReadOutcome? {
         _ = await adb.sh("mkdir -p \(directory)")
-        guard await adb.writeFile(payload, to: "\(directory)/run.sh") else { return false }
+        guard await adb.writeFile(payload, to: "\(directory)/run.sh") else { return nil }
         // bash is invoked explicitly rather than relying on the shebang, which `sh run.sh` ignores.
         _ = await adb.sh("setsid bash \(directory)/run.sh \(bound) \(extraArgs) "
                        + ">/dev/null 2>&1 &", timeout: 30)
@@ -59,10 +90,11 @@ struct BoardTest {
         let began = clock.now
         while !Task.isCancelled,
               !clock.elapsed(since: began, exceeds: Double(Self.startupGraceSeconds)) {
-            if !(await read("progress.log")).isEmpty { return true }
+            let sample = await progress()
+            if sample.ok && (!sample.text.isEmpty || sample.bootID != expectedBootID) { return sample }
             await clock.sleep(seconds: 1)
         }
-        return false
+        return nil
     }
 
     // MARK: - Terminal markers
@@ -70,16 +102,6 @@ struct BoardTest {
     /// Markers a payload writes as the last line of progress.log. Contract: architecture.md ch3.
     static let abortedMarker = "ABORTED"
     static let failedMarker = "FAILED"
-
-    /// What a terminal marker means to the host.
-    enum Terminal: Equatable {
-        /// `ALLDONE` / `STOP timeup` / `FAILED <reason>` — the payload reached its own end, so the
-        /// verdict decides. A fail-fast stop is an end too: the test has an answer.
-        case reachedEnd
-        /// `ABORTED <reason>` — the payload could not run or could not continue. Never a material
-        /// verdict; the reason travels to the report.
-        case aborted(String)
-    }
 
     /// Classifies progress.log by its terminal marker, or nil while the run is still going.
     ///
@@ -90,7 +112,10 @@ struct BoardTest {
     /// contain a marker as a substring, can no longer end the run. Scanning backwards means a
     /// trailing blank or a stray line cannot hide the terminal either. Silence is never an ending —
     /// a payload always says so in writing.
-    static func classifyTerminal(_ progressLog: String, doneMarker: String) -> Terminal? {
+    private static func classifyTerminal(_ progressLog: String, doneMarker: String) -> WaitOutcome? {
+        // Most polls have no marker. Avoid splitting thousands of lines on each one.
+        guard progressLog.contains(doneMarker) || progressLog.contains(failedMarker)
+                || progressLog.contains(abortedMarker) else { return nil }
         for line in progressLog.components(separatedBy: .newlines).reversed() {
             // The epoch, then the message; a malformed line without the epoch still classifies.
             let words = line.split(whereSeparator: \.isWhitespace).map(String.init)
@@ -98,9 +123,10 @@ struct BoardTest {
                                                           || $0 == failedMarker
                                                           || $0 == doneMarker })
             else { continue }
-            guard marker == abortedMarker else { return .reachedEnd }
+            guard marker == abortedMarker else { return .done(progressLog) }
             let reason = words.drop(while: { $0 != abortedMarker }).dropFirst()
-            return .aborted(reason.isEmpty ? abortedMarker : reason.joined(separator: " "))
+            return .aborted(reason.isEmpty ? abortedMarker : reason.joined(separator: " "),
+                            log: progressLog)
         }
         return nil
     }
@@ -109,23 +135,14 @@ struct BoardTest {
 
     /// How the host decides it has waited long enough.
     ///
-    /// Never a verdict either way: an item that produced no terminal marker is 未得结果, and the
-    /// board is never stopped by anything here — the payloads run to their own end whatever the
-    /// host does.
+    /// Each item interprets the outcome using its own acceptance criteria.
     enum Patience {
         /// The payload stops itself at a declared duration, so the host can name a wall clock:
         /// that duration, plus settling and slack. T06 is the only item that works this way, and
         /// only because a duration is what it was told to run for.
-        case untilDeclaredDuration(TimeInterval)
+        case untilDeclaredDuration(TimeInterval, bootID: String)
 
-        /// Bounded by a count. The host waits while the board says the test is still set up to run,
-        /// and stops only when the board says it is not.
-        ///
-        /// The question is whether the test is still running — never whether it is running fast
-        /// enough. Any wall clock, and equally any judgement made from how quickly the board has
-        /// been cycling so far, is an opinion about how long one cycle takes; a board whose cycles
-        /// are simply slower, or merely uneven, then gets abandoned part-way through a run it would
-        /// have finished, and a healthy material is recorded as having produced no result.
+        /// Bounded by a count. Only T08 also has a limit on each individual interval.
         ///
         /// The closure answers `true` still set up to run, `false` definitely not, and nil when the
         /// board cannot be asked at all — which is most of the time, because suspending and
@@ -174,7 +191,7 @@ struct BoardTest {
     func rebootServiceArmed(initd: String) async -> Bool? {
         let r = await adb.sh("[ -x \(initd) ] && [ ! -f \(directory)/stop ] && echo yes || echo no",
                              timeout: Thresholds.livenessProbeTimeoutSeconds)
-        guard r.ok else { return nil }
+        guard r.ok, !r.outputTruncated else { return nil }
         switch r.stdout.trimmingCharacters(in: .whitespacesAndNewlines) {
         case "yes": return true
         case "no":  return false
@@ -188,118 +205,178 @@ struct BoardTest {
     enum WaitOutcome: Equatable {
         /// The payload reached its own end. Hand it to the verdict — this covers a run that
         /// completed and one that stopped early on a defect it found; both have an answer.
-        case done
+        case done(String)
         /// The payload said it could not continue, and why. Never a verdict on the material.
-        case aborted(String)
+        case aborted(String, log: String)
         /// The board is reachable but the test is no longer set up to run, and no terminal marker
         /// was written. Says only that no result arrived — never anything about the material,
         /// because a payload that stopped running is a payload bug.
-        case stopped(String)
+        case stopped(String, log: String)
         /// The board went off the bus and did not come back. Carries the last progress this host
         /// saw, so the item can still reach a verdict from it.
         ///
-        /// This **is** a verdict, unlike every other way of not finishing. Under this bench's
-        /// premises nothing else can explain it: the host, the USB ports and the operator are all
-        /// given, and the board is physically present throughout. What is left is a board that
-        /// failed to come back from its own reboot or its own suspend — which is exactly what T07
-        /// and T08 exist to measure.
+        /// T06 can establish loss of contact, not its cause. Each item supplies its own criterion.
         case boardGone(away: TimeInterval, lastLog: String)
+        case rebootStalled(minimum: TimeInterval, log: String)
+        case rebooted(before: String, after: String, log: String, terminal: Bool = false)
+        case statusLost(lastLog: String)
         /// The operator left.
         case cancelled
     }
 
     /// Waits for the board to say it is finished.
     ///
-    /// The host never judges whether the board is healthy, and never judges how fast it ought to be
-    /// going. It waits for one of the three terminal markers, and for a count-bounded item it stops
-    /// on one of two facts the board itself supplies: the test is no longer set up to run, or the
-    /// board has been off the bus longer than a board in this test may be.
-    ///
-    /// What is timed is being **absent**, never being slow. Any contact at all resets it, so a board
-    /// that takes as long as it likes between cycles is followed to its end for as long as it keeps
-    /// coming back. Only a board that has gone and stayed gone runs the clock out.
+    /// T07 and E05 require progress or a live process on the original boot.
+    /// T08 may time out a single reboot only when its interval is known.
     ///
     /// - Parameter onOffline: called each poll the board cannot be reached, with how long it has
     ///   been absent. Without it the console goes silent exactly when the operator most needs to
     ///   know whether the board is rebooting or dead.
+    /// - Parameter stalledReboot: how long a T08 log is known to have stopped changing.
     /// - Parameter readTimeout: how long one progress read may take. T07/T08 pass a short one,
     ///   because a read caught by the reboot must not outlast the windows the poll is there to see.
-    func waitDone(doneMarker: String,
+    func waitDone(initialLog: ReadOutcome? = nil, doneMarker: String,
                   pollSeconds: Int = 15,
                   readTimeout: TimeInterval = 60,
                   patience: Patience,
+                  stalledReboot: (() -> TimeInterval?)? = nil,
                   onTick: ((String) -> Void)? = nil,
                   onOffline: ((TimeInterval) -> Void)? = nil) async -> WaitOutcome {
+        let verifyStatus = expectedBootID != nil || stalledReboot != nil
+        var lastSeen = ""
+        var lastLog: String {
+            if verifyStatus, lastSeen.isEmpty { return initialLog?.text ?? "" }
+            return lastSeen
+        }
+        func outcome(_ sample: ReadOutcome) -> WaitOutcome? {
+            let terminal = Self.classifyTerminal(sample.text, doneMarker: doneMarker)
+            if let original = expectedBootID, let boot = sample.bootID, boot != original {
+                // A terminal line first seen on a new boot cannot establish which came first.
+                return .rebooted(before: original, after: boot,
+                                 log: sample.text.isEmpty ? lastLog : sample.text,
+                                 terminal: terminal != nil)
+            }
+            return terminal
+        }
+        // A fast failure can already be present in the startup read.
+        if !Task.isCancelled, let initialLog, let terminal = outcome(initialLog) {
+            // Preserve T06's first boot check, even for an immediate ABORTED.
+            if case let .untilDeclaredDuration(_, original) = patience {
+                let boot = await currentBootID(timeout: Thresholds.livenessProbeTimeoutSeconds)
+                if !boot.isEmpty && boot != original {
+                    return .rebooted(before: original, after: boot, log: initialLog.text)
+                }
+            }
+            if initialLog.bootID == expectedBootID { onTick?(initialLog.text) }
+            return terminal
+        }
         // Monotonic, so the host sleeping does not consume a duration-bounded item's time.
         let began = clock.now
-        var lastSeen = ""
         var awaySince: TimeInterval?
+        var unverifiedSince: TimeInterval?
+        var confirmBurnIn = false
 
         while !Task.isCancelled {
             var giveUp: String?
+            var stalled: TimeInterval?
 
-            if await adb.isOnline {
+            let listed = await adb.onlineStatus(timeout: 30)
+            var online = listed == true
+            if online, case let .untilDeclaredDuration(_, original) = patience {
+                // A reboot can fit entirely between two polls. Check even if adb never
+                // reported a disconnect, before trusting any surviving progress.log.
+                let boot = await currentBootID(timeout: Thresholds.livenessProbeTimeoutSeconds)
+                online = !boot.isEmpty
+                if online && boot != original {
+                    return .rebooted(before: original, after: boot, log: lastSeen)
+                }
+            }
+            var confirmed = false
+            if online {
                 awaySince = nil
-                let probe = await readOutcome("progress.log", timeout: readTimeout)
+                let probe = await progress(timeout: readTimeout)
                 if probe.ok {
                     let log = probe.text
-                    onTick?(log)
-                    if let terminal = Self.classifyTerminal(log, doneMarker: doneMarker) {
-                        return Self.outcome(of: terminal)
+                    if let terminal = outcome(probe) {
+                        if probe.bootID == expectedBootID { onTick?(log) }
+                        return terminal
                     }
-                    // A new record is the board counting, and counting is proof it is running.
-                    // Nothing more is asked while that keeps happening.
-                    //
-                    // What it cannot prove is the opposite. A count that has not moved may be a
-                    // board mid-cycle or a board that has stopped, and the only thing separating
-                    // them is how long one cycle is supposed to take — the assumption this design
-                    // exists to avoid. So a still count decides nothing, and the board is asked
-                    // outright instead.
-                    let counting = log != lastSeen
-                    lastSeen = log
-                    if !counting, case let .whileTestIsRunning(stillRunning) = patience,
-                       await stillRunning() == false {
-                        giveUp = "板端测试已不在运行，且没有写出结论"
+                    onTick?(log)
+                    // A log unchanged since startup can already span the T08 limit.
+                    let minimum = log.isEmpty ? nil : stalledReboot?()
+                    let usable = !verifyStatus || !log.isEmpty
+                    let counting = usable && log != lastSeen
+                    if usable { lastSeen = log }
+                    if counting && minimum == nil {
+                        confirmed = true
+                    } else if case let .whileTestIsRunning(stillRunning) = patience,
+                              let running = await stillRunning() {
+                        if !running {
+                            giveUp = "板端测试已不在运行，且没有写出结论"
+                        } else {
+                            stalled = minimum
+                            confirmed = stalledReboot == nil || usable
+                        }
                     }
                 }
-                // A failed read says nothing about the board. lastSeen keeps the last good log,
-                // so a later boardGone still carries the progress the host actually saw.
-            } else if case .whileTestIsRunning = patience {
+                // A timeout while checking the PID is inconclusive. Retry on the next poll.
+                if confirmBurnIn, let alive = await payloadAlive() {
+                    confirmBurnIn = false
+                    if !alive { giveUp = "重新连接后拷机脚本已停止，且没有写出结论" }
+                }
+            } else if verifyStatus && listed == nil {
+                // A failed enumeration cannot establish continuous physical absence.
+                awaySince = nil
+            } else {
+                if case .untilDeclaredDuration = patience { confirmBurnIn = true }
                 let away = awaySince ?? clock.now
                 awaySince = away
                 onOffline?(clock.now - away)
                 if clock.elapsed(since: away, exceeds: Double(Thresholds.maxOfflineSeconds)) {
-                    return .boardGone(away: clock.now - away, lastLog: lastSeen)
+                    return .boardGone(away: clock.now - away, lastLog: lastLog)
                 }
             }
-            if case let .untilDeclaredDuration(limit) = patience,
+            if case let .untilDeclaredDuration(limit, _) = patience,
                clock.elapsed(since: began, exceeds: limit) {
                 giveUp = "等待 \(Self.spell(limit)) 后板端仍未给出结论"
             }
 
-            if let giveUp {
-                // Read once more before concluding. This is not politeness about timing: T08 writes
-                // its `stop` file just before its terminal marker, so a poll landing between the two
-                // sees a disarmed test on a run that in fact finished. An answer that exists must
-                // never be discarded.
-                // The rescue read is outside the sampling loop: it exists to recover an answer
-                // already on the board, so it gets the full timeout rather than the short one.
-                let last = await adb.isOnline ? await read("progress.log") : ""
-                if let terminal = Self.classifyTerminal(last, doneMarker: doneMarker) {
-                    return Self.outcome(of: terminal)
+            if giveUp != nil || stalled != nil {
+                // T08 can write STOP or PANIC during the liveness check. Read once
+                // more, keeping a terminal record even if the board then disappears.
+                let timeout = stalled == nil ? 60 : readTimeout
+                let sample = await adb.isOnline ? await progress(timeout: timeout) : nil
+                if let sample, sample.ok, let terminal = outcome(sample) { return terminal }
+                if let stalled {
+                    if let sample, sample.ok, sample.text == lastSeen {
+                        return .rebootStalled(minimum: stalled, log: sample.text)
+                    }
+                    // A new boot, or an inconclusive read, must not end the run.
+                    confirmed = false
+                    if let sample, sample.ok, !sample.text.isEmpty {
+                        lastSeen = sample.text
+                        onTick?(sample.text)
+                        confirmed = true
+                    }
+                } else if let giveUp, expectedBootID == nil || sample?.ok == true {
+                    let last = sample?.text ?? ""
+                    return .stopped(last.isEmpty ? giveUp + "，也读不到板端进度" : giveUp, log: last)
                 }
-                return .stopped(last.isEmpty ? giveUp + "，也读不到板端进度" : giveUp)
+            }
+
+            // A brief enumeration without a usable shell cannot reset this clock.
+            if verifyStatus && !confirmed {
+                let since = unverifiedSince ?? clock.now
+                unverifiedSince = since
+                if clock.elapsed(since: since, exceeds: Double(Thresholds.maxOfflineSeconds)) {
+                    return .statusLost(lastLog: lastLog)
+                }
+            } else {
+                unverifiedSince = nil
             }
             await clock.sleep(seconds: Double(pollSeconds))
         }
         return .cancelled
-    }
-
-    private static func outcome(of terminal: Terminal) -> WaitOutcome {
-        switch terminal {
-        case .reachedEnd:            return .done
-        case let .aborted(reason):   return .aborted(reason)
-        }
     }
 
     /// A span an operator reads. Now that the host follows the board's pace, these run from seconds
@@ -327,15 +404,6 @@ struct BoardTest {
         return before != after
     }
 
-    /// Intervals between adjacent progress records.
-    func progressGaps(matching: String) async -> [Int] {
-        let out = await adb.line(
-            "grep '\(matching)' \(directory)/progress.log 2>/dev/null | awk '{print $1}'")
-        let ts = out.split(whereSeparator: \.isWhitespace).compactMap { Int($0) }
-        guard ts.count >= 2 else { return [] }
-        return zip(ts, ts.dropFirst()).map { $1 - $0 }
-    }
-
     /// Retrieves raw board-side log files.
     func fetch(_ names: [String]) async -> [String: String] {
         var got: [String: String] = [:]
@@ -346,13 +414,10 @@ struct BoardTest {
         return got
     }
 
-    /// Number of lines in progress.log matching a pattern.
-    func count(_ pattern: String) async -> Int {
-        await adb.int("grep -c '\(pattern)' \(directory)/progress.log 2>/dev/null") ?? 0
-    }
-
     /// The board's boot_id, used to detect an unexpected reboot during a test.
-    func currentBootID() async -> String {
-        await adb.line("cat /proc/sys/kernel/random/boot_id")
+    func currentBootID(timeout: TimeInterval = 60) async -> String {
+        let result = await adb.sh("cat /proc/sys/kernel/random/boot_id", timeout: timeout)
+        guard result.ok, !result.outputTruncated else { return "" }
+        return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

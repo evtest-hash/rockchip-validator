@@ -34,14 +34,14 @@ final class ScriptedBoardSession: BoardSession, @unchecked Sendable {
     /// An empty reply is a real answer: it means the board printed nothing.
     var answers: [(match: String, reply: String)] = []
 
-    /// Commands that must fail as a transport would, matched by substring, first match wins.
+    /// First matching substring wins. An empty match takes the whole shell offline.
     var shellFailures: [(match: String, result: ShellResult)] = []
 
     /// Whether the link is up, asked afresh every time. A closure rather than a set of indices
     /// because the cases that matter are stated as conditions, not positions: T07 is offline for
     /// most of its run and T08 for much of its own, which is exactly why being unreachable is
     /// never treated as evidence of anything.
-    var online: () -> Bool = { true }
+    var online: () -> Bool? = { true }
 
     /// Runs before each command, given the number of commands already answered. This is where a
     /// scenario advances: it edits `files` so the board appears to make progress. Driven by the
@@ -55,7 +55,7 @@ final class ScriptedBoardSession: BoardSession, @unchecked Sendable {
     private let recording = NSLock()
     private var logStore: [String] = []
     private var unmatchedStore: [String] = []
-    private var onlineCheckCount = 0
+    private var onlineTimeoutStore: [TimeInterval] = []
     private var writtenStore: [String: String] = [:]
     private var timeoutStore: [(command: String, timeout: TimeInterval)] = []
 
@@ -63,7 +63,8 @@ final class ScriptedBoardSession: BoardSession, @unchecked Sendable {
     var log: [String] { recording.lock(); defer { recording.unlock() }; return logStore }
     /// Commands the scenario did not cover.
     var unmatched: [String] { recording.lock(); defer { recording.unlock() }; return unmatchedStore }
-    var onlineChecks: Int { recording.lock(); defer { recording.unlock() }; return onlineCheckCount }
+    var onlineChecks: Int { recording.lock(); defer { recording.unlock() }; return onlineTimeoutStore.count }
+    var onlineTimeouts: [TimeInterval] { recording.lock(); defer { recording.unlock() }; return onlineTimeoutStore }
     /// Paths written with `writeFile`, which is how the payload reaches the board.
     var written: [String: String] { recording.lock(); defer { recording.unlock() }; return writtenStore }
     /// Every shell command with the timeout it was given, so a test can pin the caller's choice.
@@ -96,7 +97,7 @@ final class ScriptedBoardSession: BoardSession, @unchecked Sendable {
             timeoutStore.append((command, timeout))
         }
 
-        if let failure = shellFailures.first(where: { command.contains($0.match) }) {
+        if let failure = shellFailures.first(where: { $0.match.isEmpty || command.contains($0.match) }) {
             return failure.result
         }
 
@@ -104,6 +105,12 @@ final class ScriptedBoardSession: BoardSession, @unchecked Sendable {
         if command.hasPrefix("rm -rf") || command.hasPrefix("mkdir -p")
             || command.contains("setsid bash") {
             return Self.result("")
+        }
+        let boot = "/proc/sys/kernel/random/boot_id"
+        if command.hasPrefix("cat \(boot) && if [ -r "),
+           let path = command.split(separator: " ").first(where: { $0.hasSuffix("/progress.log") }) {
+            guard let id = files[boot] else { return Self.result("", exitCode: 1) }
+            return Self.result(id + "\n" + (files[String(path)] ?? ""))
         }
         if let path = Self.readPath(of: command) {
             guard let body = files[path] else { return Self.result("", exitCode: 1) }
@@ -116,11 +123,10 @@ final class ScriptedBoardSession: BoardSession, @unchecked Sendable {
         return Self.result("", exitCode: 127)
     }
 
-    var isOnline: Bool {
-        get async {
-            record { onlineCheckCount += 1 }
-            return online()
-        }
+    func onlineStatus(timeout: TimeInterval) async -> Bool? {
+        record { onlineTimeoutStore.append(timeout) }
+        guard timeout > 0 else { return nil }
+        return online()
     }
 
     func writeFile(_ content: String, to path: String, timeout: TimeInterval) async -> Bool {

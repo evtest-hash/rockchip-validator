@@ -39,6 +39,7 @@ enum ScriptedEmmc {
         let b = ScriptedBoardSession()
         let full = 256 * 1024 * 1024
         b.files = [
+            "/proc/sys/kernel/random/boot_id": "9f8e-0001",
             "\(dir)name": "S0J58X", "\(dir)manfid": "0x000015", "\(dir)oemid": "0x0100",
             "\(dir)serial": "0x1f2e3d4c", "\(dir)date": "07/2025",
             "\(dir)fwrev": "0x0000000000000007", "\(dir)hwrev": "0x0",
@@ -80,8 +81,6 @@ enum ScriptedEmmc {
             // Asked when the engine binds this board after flashing, not by the eMMC items.
             ("/proc/uptime", "42"),
             ("/proc/device-tree/model", "FocalCrest AZ08\nrockchip,rk3576\naz08"),
-            ("grep -c 'VERIFYFAIL'", "0"),
-            ("grep -c 'COPYFAIL'", "0"),
         ]
         // E04 writes with verification. Declared after the plain --rw=write case so it wins:
         // `answers` is matched in order and this command carries both flags.

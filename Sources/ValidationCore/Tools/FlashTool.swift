@@ -265,7 +265,7 @@ struct FlashTool {
     // MARK: - Flashing
 
     /// Flashes the image into one named board; the tool never picks a board on its own.
-    func flash(_ image: URL, device: String, timeout: TimeInterval = 1800,
+    func flash(_ image: URL, device: String, timeout: TimeInterval,
                onPercent: ((Int) -> Void)? = nil) async -> ShellResult {
         let args = ["-device", device, image.path]
         guard let onPercent else {

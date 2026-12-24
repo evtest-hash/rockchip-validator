@@ -18,11 +18,3 @@ protocol Flasher {
 }
 
 extension FlashTool: Flasher {}
-
-extension Flasher {
-    /// Protocol requirements cannot carry defaults, so the call-site ergonomics live here.
-    func flash(_ image: URL, device: String,
-               onPercent: ((Int) -> Void)? = nil) async -> ShellResult {
-        await flash(image, device: device, timeout: 1800, onPercent: onPercent)
-    }
-}

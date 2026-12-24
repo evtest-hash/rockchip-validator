@@ -36,53 +36,61 @@ extension EmmcItems {
             .num("并行目录数", Double(dirNum)),
         ]
 
-        let bt = BoardTest(adb: adb, directory: "\(Self.root)/e05_burnin",
+        var bt = BoardTest(adb: adb, directory: "\(Self.root)/e05_burnin",
                            payload: payload, clock: clock)
         let lifeBefore = await adb.line("cat \(dir)life_time 2>/dev/null")
+        let bootBefore = await bt.currentBootID()
+        guard !bootBefore.isEmpty else {
+            r.conclude(.missingStartBoot)
+            return r
+        }
+        bt.expectedBootID = bootBefore
 
         // Payload usage: e05_burnin.sh <full-device writes N> [directories] [settle seconds]
-        guard await LongTest.startFresh(bt, bound: targetN,
-                                        extraArgs: "\(dirNum) \(settle)",
-                                        into: &r) else { return r }
+        guard let initial = await LongTest.startFresh(bt, bound: targetN,
+                                                      extraArgs: "\(dirNum) \(settle)",
+                                                      into: &r) else { return r }
 
+        func lastLoopMiB(_ log: String) -> Int? {
+            RE.all(#"LOOP \d+ written=(\d+)MB"#, in: log).compactMap(Int.init).last
+        }
+        var lastWritten = lastLoopMiB(initial.text) ?? 0
         let started = Date()
         // No clock. This item is bounded by how much the device survives writing, the way T07 and
         // T08 are bounded by how many cycles they survive, so the host asks whether the test is
         // still running rather than how long it has taken. A full-device write pass is slow by
         // nature and silence proves nothing about it.
         let wait = await bt.waitDone(
-            doneMarker: "ALLDONE", pollSeconds: 30,
+            initialLog: initial, doneMarker: "ALLDONE", pollSeconds: 30,
             patience: .whileTestIsRunning({ await bt.payloadAlive() }),
             onTick: { log in
-            // A tick that reads nothing must not update the interface.
-            guard let written = RE.all(#"LOOP \d+ written=(\d+)MB"#, in: log)
-                .compactMap(Int.init).last else { return }
-            Task { @MainActor in
-                onProgress?(LongTestProgress(
-                    phase: "随机文件集 cp → drop_caches → md5 校验",
-                    elapsed: Date().timeIntervalSince(started),
-                    // The progress metric is the amount written rather than a duration.
-                    scale: .written(doneMiB: Double(written),
-                                    targetMiB: Double(targetN * deviceMB)),
-                    logTail: LongTest.tail(log, 18)))
-            }
-        },
+                guard let written = lastLoopMiB(log) else { return }
+                lastWritten = written
+                Task { @MainActor in
+                    onProgress?(LongTestProgress(
+                        phase: "随机文件集 cp → drop_caches → md5 校验",
+                        elapsed: Date().timeIntervalSince(started),
+                        scale: .written(doneMiB: Double(written),
+                                        targetMiB: Double(targetN * deviceMB)),
+                        logTail: LongTest.tail(log, 18)))
+                }
+            },
             onOffline: { away in
-            Task { @MainActor in
-                onProgress?(LongTestProgress(
-                    phase: "板子离线已 \(formatDuration(away))",
-                    elapsed: Date().timeIntervalSince(started),
-                    scale: .written(doneMiB: 0, targetMiB: Double(targetN * deviceMB)),
-                    logTail: "", awayFor: away))
-            }
-        })
+                Task { @MainActor [lastWritten] in
+                    onProgress?(LongTestProgress(
+                        phase: "板子离线已 \(formatDuration(away))",
+                        elapsed: Date().timeIntervalSince(started),
+                        scale: .written(doneMiB: Double(lastWritten),
+                                        targetMiB: Double(targetN * deviceMB)),
+                        logTail: "", awayFor: away))
+                }
+            })
 
         // Same ruling as T07 and T08: a board that left and never came back did not reach the
         // amount it had to survive writing, and under this bench's premises nothing else explains
         // its absence. It fails the criterion it was bounded by rather than being filed as 未得结果.
         if case let .boardGone(away, lastLog) = wait {
-            let written = RE.all(#"LOOP \d+ written=(\d+)MB"#, in: lastLog)
-                .compactMap(Int.init).last ?? 0
+            let written = lastLoopMiB(lastLog) ?? 0
             r.criteria = [.isTrue("写满目标量", false,
                                   expected: "\(targetN * deviceMB) MiB（等效 \(targetN) 次全盘写）")]
             r.measurements = [.num("实际写入", Double(written), "MiB"),
@@ -92,18 +100,12 @@ extension EmmcItems {
             return r
         }
 
-        if let bad = await LongTest.settleOrFail(wait, bt, into: &r) { return bad }
-
-        let progress = await bt.read("progress.log")
-        guard !progress.isEmpty else {
-            r.invalid("读不到板端 progress.log，结果不可信")
-            return r
-        }
+        guard let progress = await LongTest.settleOrFail(wait, into: &r) else { return r }
         let plan = RE.first(#"(PLAN .*)"#, in: progress) ?? ""
         let loops = RE.firstInt(#"ALLDONE loops=(\d+)"#, in: progress)
             ?? RE.all(#"LOOP (\d+) written"#, in: progress).compactMap(Int.init).last ?? 0
         let written = RE.firstInt(#"ALLDONE loops=\d+ written=(\d+)MB"#, in: progress)
-            ?? RE.all(#"LOOP \d+ written=(\d+)MB"#, in: progress).compactMap(Int.init).last ?? 0
+            ?? lastLoopMiB(progress) ?? 0
 
         r.measurements.append(.num("完成轮次", Double(loops)))
         r.measurements.append(.num("实际写入", Double(written), "MiB"))
@@ -116,8 +118,12 @@ extension EmmcItems {
         let lifeAfter = await adb.line("cat \(dir)life_time 2>/dev/null")
         r.measurements.append(.text("寿命寄存器 前→后", "\(lifeBefore) → \(lifeAfter)"))
 
-        let verifyFail = await bt.count("VERIFYFAIL")
-        let copyFail = await bt.count("COPYFAIL")
+        // LOOP is written only after every copy and verification in the round succeeds.
+        let firstFailure = loops == 0 ? RE.first(
+            #"(?:^|\n)(?:\d+ )?FAILED (COPYFAIL|VERIFYFAIL) loop=1 dir=\d+$"#, in: progress) : nil
+        let lines = progress.split(separator: "\n")
+        let verifyFail = lines.filter { $0.contains("VERIFYFAIL") }.count
+        let copyFail = lines.filter { $0.contains("COPYFAIL") }.count
         let devSizeFail = progress.contains("DEVSIZEFAIL")
 
         r.criteria = [
@@ -129,12 +135,10 @@ extension EmmcItems {
             .isTrue("写满目标量", progress.contains("ALLDONE"),
                     expected: "出现 ALLDONE（达到目标写入量）"),
         ]
-        r.validity = [
-            // Ours: without the device size there is no target to write, and without a loop nothing
-            // was written to judge.
-            .isTrue("容量探测成功", !devSizeFail, expected: "能读到器件容量"),
-            .isTrue("确实执行过轮次", loops > 0, expected: "完成轮次 > 0"),
-        ]
+        r.validity = [.isTrue("容量探测成功", !devSizeFail, expected: "能读到器件容量")]
+        if firstFailure == nil {
+            r.validity.append(.isTrue("确实执行过轮次", loops > 0, expected: "完成轮次 > 0"))
+        }
         r.conclude()
 
         r.evidence = [

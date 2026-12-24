@@ -15,12 +15,16 @@ import Foundation
 /// removes is the waiting, never the logic: the loop still runs every iteration, still reads the
 /// board, still decides. See docs/architecture.md 第 4 章.
 protocol RunClock {
+    /// T08 runs on the board even while the host sleeps.
+    var continuousNow: TimeInterval { get }
     /// Seconds on a monotonic scale. Only differences are meaningful.
     var now: TimeInterval { get }
     func sleep(nanoseconds: UInt64) async
 }
 
 extension RunClock {
+    var continuousNow: TimeInterval { now }
+
     /// Whether `seconds` have elapsed since `start`.
     func elapsed(since start: TimeInterval, exceeds seconds: TimeInterval) -> Bool {
         now - start > seconds
@@ -34,6 +38,12 @@ extension RunClock {
 /// Production: real time that does not count the host being asleep, so a closed lid does not
 /// consume a board's budget.
 struct SystemClock: RunClock {
+    private static let origin = ContinuousClock.now
+    var continuousNow: TimeInterval {
+        let elapsed = Self.origin.duration(to: .now).components
+        return Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+    }
+
     var now: TimeInterval { Monotonic.now }
 
     func sleep(nanoseconds: UInt64) async {

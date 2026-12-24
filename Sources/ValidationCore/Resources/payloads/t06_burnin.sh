@@ -18,6 +18,7 @@ fix(){ echo userspace > $DMC/governor 2>/dev/null; echo $1 > $DMC/userspace/set_
        [ "$(cat $DMC/cur_freq)" = "$1" ] || die "FIXFAIL want $1 got $(cat $DMC/cur_freq)"; }
 MAXF=$(tr ' ' '\n' < $DMC/available_frequencies | grep -E '^[0-9]+$' | sort -n | tail -1)
 SIZE=$(( $(awk '/MemAvailable/{print $2}' /proc/meminfo)/1024/2 - 10 ))
+echo $$ > $D/pid
 cat /proc/sys/kernel/random/boot_id > $D/boot; sync
 log "OOM start=$(oomcnt)"
 log "PHASES $PH"

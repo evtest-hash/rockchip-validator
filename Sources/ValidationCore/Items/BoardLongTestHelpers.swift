@@ -10,66 +10,62 @@ enum LongTest {
     /// anything on the board because every board item is preceded by a flash in the same run —
     /// `Sequencer` refuses a sequence without one — so the previous instance died with the reboot.
     static func startFresh(_ bt: BoardTest, bound: Int, extraArgs: String = "",
-                           into r: inout ItemResult) async -> Bool {
+                           into r: inout ItemResult) async -> BoardTest.ReadOutcome? {
         await bt.clean()
-        guard await bt.start(bound: bound, extraArgs: extraArgs) else {
-            r.interrupted("板端测试未能启动：推送 run.sh 后 "
-                             + "\(BoardTest.startupGraceSeconds) 秒内没有任何进度记录")
-            return false
-        }
-        // No blind wait follows: start() already waited for the first progress record.
-        return true
-    }
-
-    /// Shared handling of the polling outcome.
-    ///
-    /// Two of the four cases end the item here, and both are 未得结果 rather than 不通过: the board
-    /// said it could not continue, or it said nothing at all. Neither exercised the criterion, so
-    /// neither may be reported as a defect in the material. Only `.done` goes on to the verdict —
-    /// including a run that stopped early on a defect it found, which is why that case must reach
-    /// the verdict rather than being intercepted here.
-    static func settleOrFail(_ wait: BoardTest.WaitOutcome, _ bt: BoardTest,
-                             into r: inout ItemResult) async -> ItemResult? {
-        switch wait {
-        case .cancelled:
-            return r
-        // These two never reached the end, so they land inside the report's
-        // "已在 <项> 中止：未得结果（…）" sentence: they say only what happened and let the renderer
-        // supply the framing. Repeating 中止 here read as "已在 T06 中止：未得结果（板端测试中止：…）".
-        case let .aborted(why):
-            r.interrupted("板端报告无法继续：\(why)")
-            r.evidence = await evidence(from: bt)
-            return r
-        case .boardGone:
-            // The item intercepts this before calling here, because reaching a verdict from it needs
-            // that item's own criteria. Arriving here means a count-bounded item forgot to, and that
-            // is said out loud rather than quietly filed as 未得结果.
-            r.invalid("板子离线未返回，但本测试项未处理这种情况")
-            return r
-        case let .stopped(why):
-            r.interrupted(why)
-            r.evidence = await evidence(from: bt)
-            return r
-        case .done:
-            guard await bt.settle() else {
-                // The board finished; only our way back to it failed. That is `indeterminate`, not
-                // `error`, so the report says 已执行完毕，但未能读出判据 instead of 中止 — the
-                // difference between re-reading a board and running the whole item again. The
-                // message states that sleep is excluded.
-                r.invalid("板端已完成，但 adb 未在 "
-                                 + "\(Int(Thresholds.settleSeconds))s（不含休眠）内恢复，"
-                                 + "读不到结果")
-                return r
+        guard let sample = await bt.start(bound: bound, extraArgs: extraArgs) else {
+            // A detached payload may still be running. Never start the next test alongside it.
+            if bt.expectedBootID != nil || r.code == "T06" {
+                r.conclude(.unconfirmedStart)
+            } else {
+                r.interrupted("板端测试未能启动：推送 run.sh 后 "
+                                 + "\(BoardTest.startupGraceSeconds) 秒内没有任何进度记录")
             }
             return nil
         }
+        return sample
     }
 
-    /// Whatever the board can still tell us about an item that produced no verdict.
-    private static func evidence(from bt: BoardTest) async -> [Evidence] {
-        let progress = await bt.read("progress.log")
-        guard !progress.isEmpty else { return [] }
-        return [.log("板端 progress.log", progress)]
+    /// Use the exact log that ended the wait. Only T06 and T07 need the board back
+    /// for independent evidence (boot_id and burn-in counters).
+    static func settleOrFail(_ wait: BoardTest.WaitOutcome, requiringOnline bt: BoardTest? = nil,
+                             into r: inout ItemResult) async -> String? {
+        switch wait {
+        case .cancelled:
+            return nil
+        case let .aborted(why, log):
+            r.interrupted("板端报告无法继续：\(why)")
+            r.evidence = [.log("板端 progress.log", log)]
+        case let .stopped(why, log):
+            r.interrupted(why)
+            if !log.isEmpty { r.evidence = [.log("板端 progress.log", log)] }
+        case let .rebooted(before, after, log, terminal):
+            r.evidence = [.log("板端 boot_id", "测试前 \(before)\n重启后 \(after)"),
+                          .log("板端 progress.log", log)]
+            if terminal {
+                r.conclude(.uncertainRebootOrder)
+            } else {
+                r.criteria = [.equals("意外重启", 1, 0)]
+                r.conclude()
+            }
+        case let .statusLost(lastLog):
+            r.conclude(.payloadStatusLost)
+            r.evidence = [.log("板端 progress.log（主机最后读到的）", lastLog)]
+        case .boardGone, .rebootStalled:
+            // The item intercepts this before calling here, because reaching a verdict from it needs
+            // that item's own criteria. Arriving here means a count-bounded item forgot to, and that
+            // is said out loud rather than quietly filed as 未得结果.
+            r.invalid("板子离线或重启，但本测试项未处理这种情况")
+        case let .done(log):
+            if let bt, !(await bt.settle()) {
+                r.invalid("板端已完成，但 adb 未在 "
+                                 + "\(Int(Thresholds.settleSeconds))s（不含休眠）内恢复，"
+                                 + "读不到结果")
+                r.evidence = [.log("板端 progress.log", log)]
+                return nil
+            }
+            return log
+        }
+        return nil
     }
 
     /// Board-side directory of each long-running item, plus any evidence paths outside it.
@@ -190,6 +186,7 @@ extension BoardItems {
         let criteria: [Check]
         let measurements: [Measurement]
         let cycles: Int
+        let hasValidCounters: Bool
     }
 
     /// - Parameter rebooted: whether an unexpected reboot occurred.
@@ -199,11 +196,6 @@ extension BoardItems {
         // Early-stop marker: the payload writes SUSPENDFAIL and stops on the first failing cycle.
         let suspendFail = progress.contains("SUSPENDFAIL")
 
-        // Positive evidence: the kernel's count of successful suspends must actually increase.
-        let s0 = RE.firstInt(#"SUSPEND_SUCCESS start=(\d+)"#, in: progress) ?? 0
-        let s1 = RE.firstInt(#"SUSPEND_SUCCESS end=(\d+)"#, in: progress) ?? s0
-        let actualSuspends = max(0, s1 - s0)
-
         // The count is the acceptance standard, so it is a criterion. Whether the board really
         // suspended, and whether it reached its own end, are facts about the run.
         let criteria: [Check] = [
@@ -212,13 +204,27 @@ extension BoardItems {
             .isTrue("跑满目标周期数", cycles >= targetCycles,
                     expected: "≥ \(targetCycles) 个周期"),
         ]
-        let validity: [Check] = [
-            // pm-suspend can exit 0 without the kernel ever suspending.
-            .isTrue("确实挂起过", actualSuspends > 0,
-                    expected: "内核 suspend_stats.success 递增"),
-            .isTrue("挂起次数与周期数相符", cycles > 0 && actualSuspends >= cycles - 1,
-                    expected: "内核计数 ≥ 周期数 − 1"),
-        ]
+        let failure = RE.first(
+            #"(?:^|\n)(?:\d+ )?FAILED SUSPENDFAIL cycle=\#(cycles) (rc=\d+ fail=-?\d+)$"#, in: progress)
+        let explicitFailure = cycles > 0 && failure != nil && failure != "rc=0 fail=0"
+
+        // Zero is a valid baseline. An absent counter cannot establish a delta.
+        guard let start = RE.firstInt(#"(?m)^(?:\d+ )?SUSPEND_SUCCESS start=([0-9]+)$"#, in: progress),
+              let end = RE.firstInt(#"(?m)^(?:\d+ )?SUSPEND_SUCCESS end=([0-9]+)$"#, in: progress),
+              end >= start else {
+            let counters = Check.isTrue("挂起计数有效", false, expected: "内核起止计数完整且未回退")
+            return T07Verdict(validity: explicitFailure ? [] : [counters], criteria: criteria,
+                              measurements: [], cycles: cycles, hasValidCounters: false)
+        }
+        let actualSuspends = end - start
+        // A failed first attempt can end the test before the kernel records a success.
+        var validity: [Check] = []
+        if !(cycles == 1 && explicitFailure) {
+            validity.append(.isTrue("确实挂起过", actualSuspends > 0,
+                                    expected: "内核 suspend_stats.success 递增"))
+        }
+        validity.append(.isTrue("挂起次数与周期数相符", cycles > 0 && actualSuspends >= cycles - 1,
+                                expected: "内核计数 ≥ 周期数 − 1"))
         return T07Verdict(
             validity: validity, criteria: criteria,
             measurements: [
@@ -227,7 +233,7 @@ extension BoardItems {
                 .num("要求周期数", Double(targetCycles), "次"),
                 .num("实际历时", elapsed.rounded(), "s"),
             ],
-            cycles: cycles)
+            cycles: cycles, hasValidCounters: true)
     }
 }
 
@@ -312,34 +318,28 @@ extension BoardItems {
             """
     }
 
-    static func t08Table(boots: Int, gaps: [Int], target: Int) -> String {
-        let maxGap = gaps.max() ?? 0
-        let avgGap = gaps.isEmpty ? 0 : gaps.reduce(0, +) / gaps.count
-        return """
+    static func t08Table(boots: Int, summary: RebootTiming.Summary, target: Int) -> String {
+        """
             | 项 | 值 |
             |---|---|
             | 重启次数 | \(boots) |
             | 要求重启次数 | \(target) |
-            | 平均起回间隔 | \(avgGap)s |
-            | 最长起回间隔 | \(maxGap)s |
+            | 平均起回间隔 | \(summary.averageText) |
+            | 最长起回间隔 | \(summary.longestText) |
             """
     }
 
-    /// Segmented statistics of the boot gaps.
-    static func gapSegments(_ gaps: [Int], segments: Int = 5) -> String {
-        guard gaps.count >= 2 else { return "（重启次数不足，无法分段统计）" }
+    static func gapSegments(_ gaps: [RebootTiming.Gap], segments: Int = 5) -> String {
         let size = max(1, gaps.count / segments)
         var rows = ["| 区段 | 次数 | 平均起回 | 最长起回 |", "|---|---|---|---|"]
-        var idx = 0
-        while idx < gaps.count {
-            let chunk = Array(gaps[idx..<min(idx + size, gaps.count)])
-            let avg = chunk.reduce(0, +) / chunk.count
-            rows.append("| 第 \(idx + 1)–\(idx + chunk.count) 次 | \(chunk.count) "
-                      + "| \(avg)s | \(chunk.max() ?? 0)s |")
-            idx += size
+        for i in stride(from: 0, to: gaps.count, by: size) {
+            let chunk = gaps[i..<min(i + size, gaps.count)]
+            let part = RebootTiming.Summary(chunk)
+            rows.append("| 第 \(i + 1)–\(chunk.endIndex) 次 | \(chunk.count) "
+                      + "| \(part.averageText) | \(part.longestText) |")
         }
-        let all = gaps.reduce(0, +) / gaps.count
-        rows.append("| **总计** | **\(gaps.count)** | **\(all)s** | **\(gaps.max() ?? 0)s** |")
+        let total = RebootTiming.Summary(gaps[...])
+        rows.append("| **总计** | **\(gaps.count)** | **\(total.averageText)** | **\(total.longestText)** |")
         return rows.joined(separator: "\n")
     }
 

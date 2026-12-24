@@ -57,6 +57,7 @@ final class AppendixTests: XCTestCase {
         let clock = SimClock()
         let board = ScriptedBench.board()
         board.files["/userdata/az0x-ddr/t07_suspend/progress.log"] =
+            "1000 SUSPEND_SUCCESS start=0\n" +
             (1...30).map { "\(1000 + $0 * 16) cycle \($0) rc=0 fail=0" }
                 .joined(separator: "\n") + "\n1500 SUSPEND_SUCCESS end=30\n1501 ALLDONE 30"
         let items = BoardItems(adb: board, soc: .rk3576, channels: 4,

@@ -97,6 +97,28 @@ final class EmmcItemTests: XCTestCase {
 
     // MARK: - E05: bounded by how much it survives writing
 
+    func testOfflineProgressKeepsTheLastCompletedLoop() async {
+        for pollOnce in [false, true] {
+            let clock = SimClock()
+            let first = "1001 LOOP 1 written=125MB"
+            let board = ScriptedEmmc.board(burninLog: first)
+            board.online = { [weak board] in
+                guard let board, board.written["\(ScriptedEmmc.burnin)/run.sh"] != nil else { return true }
+                guard pollOnce, clock.now == 0 else { return false }
+                board.files["\(ScriptedEmmc.burnin)/progress.log"] = first + "\n1002 LOOP 2 written=250MB"
+                return true
+            }
+            let offline = expectation(description: "first offline update")
+            let result = await EmmcItems(adb: board, clock: clock).runE05 { progress in
+                guard progress.awayFor == 0, case let .written(done, _) = progress.scale else { return }
+                XCTAssertEqual(done, pollOnce ? 250 : 125)
+                offline.fulfill()
+            }
+            await fulfillment(of: [offline], timeout: 2)
+            XCTAssertTrue(result.condemnsMaterial)
+        }
+    }
+
     func testTheBurnInPassesWhenItReachesItsTargetWithNoCorruption() async {
         let board = ScriptedEmmc.board()
         let r = await items(board).runE05(targetN: 20)
@@ -111,10 +133,8 @@ final class EmmcItemTests: XCTestCase {
         let board = ScriptedEmmc.board(burninLog: """
         1000 PLAN target=20 dirs=5 settle=1
         1001 LOOP 1 written=14800MB
-        1002 VERIFYFAIL dest2
-        1003 FAILED VERIFYFAIL
+        1002 FAILED VERIFYFAIL loop=2 dir=2
         """)
-        board.answers.insert(("grep -c 'VERIFYFAIL'", "1"), at: 0)
         let r = await items(board).runE05(targetN: 20)
 
         XCTAssertTrue(r.condemnsMaterial, String(describing: r.execution))

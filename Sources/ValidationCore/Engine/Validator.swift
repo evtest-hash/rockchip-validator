@@ -280,7 +280,10 @@ public struct Validator {
 
             // Archival happens after the verdict and never changes it: new I/O must not become a
             // new source of misjudgement.
-            await archive(item, adb: board?.adb)
+            if !result.criteria.contains(BoardItems.burnInDisconnected),
+               result.execution?.boardUnavailable != true {
+                await archive(item, adb: board?.adb)
+            }
 
             state.results[item.code] = result
             onEvent(.itemFinished(item, result))
@@ -320,7 +323,7 @@ public struct Validator {
                 }
             }
             var flashed = await maskrom.runFlash(code: item.code, image: plan.image,
-                                                 flashTool: flashTool, onStage: stageEvent)
+                                                 flashTool: flashTool, clock: clock, onStage: stageEvent)
             // Flashing is not finished when the tool exits 0; it is finished when the board it wrote
             // comes back up. Judged here rather than in the first board item, which is record-only
             // and so had no criterion to fail — a board that never booted used to read as "没测出
@@ -385,12 +388,38 @@ public struct Validator {
         }
         let began = clock.now
         let limit = Thresholds.bootBackSeconds
-        let up = await adb.waitOnline(timeout: Double(limit), clock: clock) { waited in
-            onStage?(.waitingForBoot(elapsed: Int(waited.rounded()), limit: limit))
+        let deadline = began + Double(limit)
+        var online: Bool?
+        var elapsed: TimeInterval = 0
+        while !Task.isCancelled {
+            let remaining = deadline - clock.now
+            guard remaining > 0 else {
+                // A zero-timeout lookup would discard the last device list.
+                onStage?(.waitingForBoot(elapsed: limit, limit: limit))
+                break
+            }
+            let status = await adb.onlineStatus(timeout: min(30, remaining))
+            let finished = clock.now
+            // The list must be available by the deadline, even if the query started in time.
+            online = finished <= deadline ? status : nil
+            elapsed = finished - began
+            if online == true { break }
+            onStage?(.waitingForBoot(elapsed: min(limit, Int(elapsed.rounded())), limit: limit))
+            let left = deadline - clock.now
+            guard left > 0 else { break }
+            await clock.sleep(seconds: min(2, left))
+        }
+        if Task.isCancelled {
+            r.interrupted("刷机后等待设备上线已取消")
+            return
+        }
+        guard let up = online else {
+            r.interrupted("未能在 \(limit) s 内通过 ADB 确认设备上线状态")
+            return
         }
         r.criteria.append(.isTrue("刷机后设备上线", up,
-                                  expected: "\(Thresholds.bootBackSeconds) s 内出现序列号 \(serial) 的设备"))
-        if up { r.measurements.append(.num("首次启动耗时", (clock.now - began).rounded(), "s")) }
+                                  expected: "\(limit) s 内出现序列号 \(serial) 的设备"))
+        if up { r.measurements.append(.num("首次启动耗时", elapsed.rounded(), "s")) }
         r.conclude()
     }
 

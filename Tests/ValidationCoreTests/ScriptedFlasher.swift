@@ -10,6 +10,9 @@ final class ScriptedFlasher: Flasher, @unchecked Sendable {
                                            board: "AZ08", tag: "snapshot-1")
     var digestVerified = true
     var exitCode: Int32 = 0
+    var timedOut = false
+    var cancelled = false
+    var onFlash: ((TimeInterval) -> Void)?
     /// Set to have the channel itself fail, which is our side and never the material's.
     var channelError: Error?
     var fetchError: Error?
@@ -35,9 +38,10 @@ final class ScriptedFlasher: Flasher, @unchecked Sendable {
     func flash(_ image: URL, device: String, timeout: TimeInterval,
                onPercent: ((Int) -> Void)?) async -> ShellResult {
         flashed.append(device)
+        onFlash?(timeout)
         onPercent?(100)
         return ShellResult(exitCode: exitCode, stdout: "", stderr: "", duration: 92.4,
-                           timedOut: false, cancelled: false, outputTruncated: false)
+                           timedOut: timedOut, cancelled: cancelled, outputTruncated: false)
     }
 }
 

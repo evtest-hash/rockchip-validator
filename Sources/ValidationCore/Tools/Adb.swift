@@ -36,15 +36,22 @@ struct Adb: BoardSession {
     /// Serials of online devices, meaning state == device.
     static func onlineSerials(executable: String? = BundledTools.adb) async -> [String] {
         guard let executable else { return [] }
-        let r = await AdbProcess.run(executable, ["devices"], timeout: 30,
+        return await listDevices(executable: executable, timeout: 30) ?? []
+    }
+
+    /// An empty list confirms absence. A failed client can still print some device rows.
+    private static func listDevices(executable: String, timeout: TimeInterval) async -> [String]? {
+        guard timeout > 0 else { return nil }
+        let r = await AdbProcess.run(executable, ["devices"], timeout: timeout,
                                      environment: Adb.environment)
-        return r.stdout.components(separatedBy: .newlines)
-            .dropFirst()                                  // "List of devices attached"
-            .compactMap { line in
-                let parts = line.split(whereSeparator: \.isWhitespace)
-                guard parts.count >= 2, parts[1] == "device" else { return nil }
-                return String(parts[0])
-            }
+        guard r.ok, !r.outputTruncated else { return nil }
+        let lines = r.stdout.components(separatedBy: .newlines)
+        guard lines.first?.trimmingCharacters(in: .whitespaces) == "List of devices attached" else { return nil }
+        return lines.dropFirst().compactMap { line in
+            let parts = line.split(whereSeparator: \.isWhitespace)
+            guard parts.count >= 2, parts[1] == "device" else { return nil }
+            return String(parts[0])
+        }
     }
 
     /// Waits for a device to come online and returns its serial.
@@ -61,10 +68,8 @@ struct Adb: BoardSession {
         return nil
     }
 
-    var isOnline: Bool {
-        get async {
-            await Self.onlineSerials(executable: executable).contains(serial)
-        }
+    func onlineStatus(timeout: TimeInterval) async -> Bool? {
+        await Self.listDevices(executable: executable, timeout: timeout)?.contains(serial)
     }
 
     // MARK: - Execution

@@ -75,6 +75,69 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(run.notRunItems.map(\.code), ["T07", "T08"])
     }
 
+    func testFirstSuspendFailureStopsBeforeReboot() async throws {
+        for reason in ["rc=1 fail=0", "rc=0 fail=1"] {
+            let board = ScriptedBench.board()
+            board.files["/userdata/az0x-ddr/t07_suspend/progress.log"] = """
+            1000 SUSPEND_SUCCESS start=3
+            1015 cycle 1 \(reason)
+            1015 SUSPEND_SUCCESS end=3
+            1015 FAILED SUSPENDFAIL cycle=1 \(reason)
+            """
+            var p = plan(items: Array(TestItem.ddrItems.suffix(2)))
+            p.boardSerial = board.serial
+            let (run, _) = await execute(p, tool: tool(), board: board)
+            let r = try XCTUnwrap(run.results["T07"])
+            XCTAssertTrue(r.condemnsMaterial)
+            XCTAssertTrue(r.detail?.contains("挂起失败") == true, r.detail ?? "")
+            XCTAssertEqual(run.stoppedAt, "T07")
+            XCTAssertEqual(run.notRunItems.map(\.code), ["T08"])
+        }
+    }
+
+    func testFirstBurnInFailureStopsBeforeE06() async throws {
+        for (reason, check) in [("COPYFAIL", "拷贝失败"), ("VERIFYFAIL", "md5 校验失败")] {
+            let board = ScriptedEmmc.board(burninLog: """
+            1000 PLAN target=20 dirs=5 settle=1
+            1001 FAILED \(reason) loop=1 dir=0
+            """)
+            // The terminal line is sufficient even if a subsequent grep fails.
+            board.shellFailures = [("grep -c '\(reason)'", ScriptedBoardSession.timedOut())]
+            var p = plan(items: Array(TestItem.emmcItems.suffix(2)), flow: .emmc)
+            p.boardSerial = board.serial
+            let (run, _) = await execute(p, tool: tool(), board: board)
+            let r = try XCTUnwrap(run.results["E05"])
+            XCTAssertTrue(r.condemnsMaterial)
+            XCTAssertTrue(r.detail?.contains(check) == true, r.detail ?? "")
+            XCTAssertEqual(r.measurements.first { $0.name == "完成轮次" }?.value.display, "0")
+            XCTAssertEqual(r.measurements.first { $0.name == "实际写入" }?.value.display, "0 MiB")
+            XCTAssertEqual(run.stoppedAt, "E05")
+            XCTAssertEqual(run.notRunItems.map(\.code), ["E06"])
+        }
+    }
+
+    func testZeroSuccessStillNeedsAnExplicitFirstFailure() async {
+        for terminal in ["ALLDONE 1", "FAILED SUSPENDFAIL cycle=1 rc=1",
+                         "FAILED SUSPENDFAIL cycle=1 rc=0 fail=0"] {
+            let board = ScriptedBench.board()
+            board.files["/userdata/az0x-ddr/t07_suspend/progress.log"] = """
+            1000 SUSPEND_SUCCESS start=3
+            1015 cycle 1 rc=0 fail=0
+            1015 SUSPEND_SUCCESS end=3
+            1015 \(terminal)
+            """
+            let items = BoardItems(adb: board, soc: .rk3576, channels: 4, busBitsPerChannel: 16,
+                                   clock: SimClock())
+            let r = await items.runT07(targetCycles: 1)
+            XCTAssertNil(r.verdict, terminal)
+        }
+        for terminal in ["ALLDONE loops=0 written=0MB", "FAILED COPYFAIL loop=1", "ABORTED VERIFYFAIL"] {
+            let board = ScriptedEmmc.board(burninLog: "1000 PLAN target=20\n1001 \(terminal)")
+            let r = await EmmcItems(adb: board, clock: SimClock()).runE05()
+            XCTAssertNil(r.verdict, terminal)
+        }
+    }
+
     /// A healthy board runs the whole sequence.
     func testAHealthyBoardRunsEveryItem() async {
         let (run, events) = await execute(plan(), tool: tool(), board: ScriptedBench.board())

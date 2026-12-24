@@ -218,6 +218,7 @@ struct MaskromItems {
     /// is opened — which is what makes "several boards, one download" not a concurrency question at
     /// all, and what makes every board of a batch provably the same build.
     func runFlash(code: String, image: PreparedImage?, flashTool: (any Flasher)?,
+                  clock: any RunClock = SystemClock(),
                   onStage: ((FlashStage) -> Void)? = nil) async -> ItemResult {
         var r = ItemResult(code: code)
 
@@ -259,7 +260,10 @@ struct MaskromItems {
                                     : "未校验（未能取得 CI 发布摘要）"))
 
         onStage?(.flashing(nil))
-        let res = await flashTool.flash(image.url, device: deviceID) { onStage?(.flashing($0)) }
+        let limit = Thresholds.flashTimeoutSeconds
+        let began = clock.now
+        let res = await flashTool.flash(image.url, device: deviceID, timeout: limit) { onStage?(.flashing($0)) }
+        let timedOut = res.timedOut || clock.elapsed(since: began, exceeds: limit)
         r.measurements.append(.num("刷写耗时", (res.duration * 10).rounded() / 10, "s"))
         if let bytes = try? FileManager.default
             .attributesOfItem(atPath: image.url.path)[.size] as? Int,
@@ -268,12 +272,15 @@ struct MaskromItems {
             r.measurements.append(.num("平均写入速率", (rate * 10).rounded() / 10, "MB/s"))
         }
 
-        r.criteria.append(.equals("刷机工具退出码", Int(res.exitCode), 0))
-
-        if !res.ok {
-            // The log is required on failure, where it is diagnostic rather than write progress.
+        if !res.ok || timedOut {
             r.evidence = [.log("rockchip-flash-tool-cli 输出", res.combined)]
+            // A tool handling SIGTERM can exit 0 without finishing the write.
+            if timedOut || res.cancelled {
+                r.interrupted(res.cancelled ? "刷机已取消" : "刷机工具执行超时")
+                return r
+            }
         }
+        r.criteria.append(.equals("刷机工具退出码", Int(res.exitCode), 0))
         r.conclude()
         return r
     }

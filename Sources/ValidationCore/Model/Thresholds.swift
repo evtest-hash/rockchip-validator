@@ -33,7 +33,7 @@ public enum Thresholds {
     /// each 5 s window.
     public static let rebootProbeSeconds = 2
 
-    /// Timeout for one progress.log read inside the T07/T08 loops, in seconds.
+    /// Timeout for one progress.log read inside the T06–T08 loops, in seconds.
     ///
     /// The file is small, so this only bounds a read caught by a reboot. At 60 s one hung
     /// `cat` could outlast two cycles and hide the windows the probe exists to see.
@@ -58,18 +58,16 @@ public enum Thresholds {
 
     /// The longest a board may be off the bus, in seconds.
     ///
-    /// One number with two uses, because they are the same question asked from two seats. As T08's
-    /// criterion it bounds the boot-to-boot gap the board records itself. As the host's limit it
-    /// bounds how long the host keeps waiting for a board that has stopped answering — past this
-    /// point that criterion is already decided, so waiting longer buys nothing.
+    /// T08 uses the host's monotonic clock to time consecutive returns, including the final STOP.
+    /// The board supplies their order only. The same limit bounds the host's wait for a board
+    /// that has stopped answering.
     ///
     /// Two separate figures were drafted for these and they contradicted each other: the host would
     /// patiently wait out a gap that the verdict then called a defect, and a board whose reboots ran
     /// between the two numbers was carried to the end only to be failed for it. Whether a slow
     /// reboot is acceptable is one question and gets one answer.
     ///
-    /// T07 shares it. "How long may this board be absent before it is not coming back" does not
-    /// change because the board is suspended rather than rebooting.
+    /// T06, T07 and E05 also use this as the continuous loss-of-contact limit.
     public static let maxOfflineSeconds = 300
 
     /// T06 scaling phase: tolerance between the last frequency switch and the end of the phase.
@@ -77,7 +75,10 @@ public enum Thresholds {
         max(1, flushInterval) * 3
     }
 
-    /// T04: how long the flashed board has to report in over adb, in seconds.
+    /// T04 and E01 share one write deadline for the process and its caller.
+    static let flashTimeoutSeconds: TimeInterval = 1800
+
+    /// T04 and E01: how long the flashed board has to report in over adb, in seconds.
     ///
     /// A **criterion**, set by the owner. Flashing is not done when the tool exits 0 — it is done
     /// when the board it wrote comes back up, and a board that never does has failed the write path

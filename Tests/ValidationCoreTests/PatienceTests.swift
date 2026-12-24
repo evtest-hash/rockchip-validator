@@ -1,20 +1,8 @@
 import XCTest
 @testable import ValidationCore
 
-/// When the host stops waiting on an item bounded by a count.
-///
-/// T07 and T08 are judged on how many cycles the board survives. So the host may hold no opinion
-/// about how long one cycle takes — not as a wall clock, and not as an inference from how quickly
-/// the board has been cycling so far. Both are the same claim, and both abandon a board whose
-/// cycles are slower or merely uneven, part-way through a run it would have finished, recording a
-/// healthy material as having produced no result.
-///
-/// Two facts end the wait instead, and neither is about speed:
-///
-/// - the board says the test is no longer set up to run — T08's reboot service gone, T07's script
-///   no longer holding a pid;
-/// - the board has been **absent** longer than a board in this test may be, which is the same 300
-///   seconds T08 already judges its boot-to-boot gap by. One question, one number.
+/// Count-bounded runs have no overall time budget. These tests cover absence and
+/// liveness. RebootTimingTests covers T08's additional limit on a single reboot.
 final class PatienceTests: XCTestCase {
 
     private let t08 = "/userdata/az0x-ddr/t08_reboot"
@@ -51,7 +39,7 @@ final class PatienceTests: XCTestCase {
                                  }))
     }
 
-    // MARK: - What is timed is absence, not slowness
+    // MARK: - Continuous absence
 
     /// A board that spends almost all of its run off the bus, in stretches that each stay inside the
     /// limit. Hours of absence add up; none of it counts, because each absence ends with the board
@@ -69,7 +57,8 @@ final class PatienceTests: XCTestCase {
 
         let outcome = await waitOn(board, clock: clock)
 
-        XCTAssertEqual(outcome, .done, "每次都回得来，累计离线再久也不该放弃：\(outcome)")
+        XCTAssertEqual(outcome, .done(board.files["\(t08)/progress.log"] ?? ""),
+                       "每次都回得来，累计离线再久也不该放弃：\(outcome)")
         XCTAssertGreaterThan(clock.now - began, Double(Thresholds.maxOfflineSeconds) * 5,
                              "这一轮的累计离线必须远超单次上限，否则测不到「按段计时」")
     }
@@ -142,14 +131,8 @@ final class PatienceTests: XCTestCase {
                        "起回间隔判据和主机等待上限必须是同一个数")
     }
 
-    /// A board that is reachable the whole time but records nothing for far longer than the limit.
-    ///
-    /// The separating case. Absence and progress usually arrive together — the board comes back and
-    /// writes a record in the same breath — so a rule that times "no new record" looks identical to
-    /// one that times "not reachable" until they are pulled apart. Here they are: this board never
-    /// leaves the bus, so nothing may be concluded about it however long its count sits still. What
-    /// answers for it is the service still being armed, not a clock.
-    func testAnOnlineBoardWhoseCountSitsStillIsNeverTimedOut() async {
+    /// INSTALLED alone gives no starting point for a boot-to-boot interval.
+    func testInstallationAloneDoesNotStartARebootInterval() async {
         let clock = SimClock()
         let board = ScriptedBoardSession()
         let path = "\(t08)/progress.log"
@@ -164,12 +147,13 @@ final class PatienceTests: XCTestCase {
 
         let outcome = await waitOn(board, clock: clock)
 
-        XCTAssertEqual(outcome, .done, "板子一直在线、服务还armed，次数不动也不能收尾：\(outcome)")
+        XCTAssertEqual(outcome, .done(board.files["\(t08)/progress.log"] ?? ""),
+                       "只有 INSTALLED，不能判定单轮重启超时：\(outcome)")
         XCTAssertGreaterThan(clock.now - began, Double(Thresholds.maxOfflineSeconds),
                              "这一轮的静止必须超过上限，否则区分不出计时对象")
     }
 
-    // MARK: - The count proves life; it cannot prove death
+    // MARK: - Progress and liveness
 
     /// While the count is moving, the board is not asked anything else at all.
     ///
@@ -183,7 +167,8 @@ final class PatienceTests: XCTestCase {
 
         let outcome = await waitOn(board, clock: clock)
 
-        XCTAssertEqual(outcome, .done, "次数一直在涨，就不该去问、更不该收尾：\(outcome)")
+        XCTAssertEqual(outcome, .done(board.files["\(t08)/progress.log"] ?? ""),
+                       "次数一直在涨，就不该去问、更不该收尾：\(outcome)")
     }
 
     /// A board sitting online with the count still and its reboot service gone: the test cannot
@@ -196,7 +181,7 @@ final class PatienceTests: XCTestCase {
 
         let outcome = await waitOn(board, clock: clock)
 
-        guard case let .stopped(why) = outcome else {
+        guard case let .stopped(why, _) = outcome else {
             return XCTFail("服务没了就该当场收尾：\(outcome)")
         }
         XCTAssertTrue(why.contains("已不在运行"), why)
@@ -216,7 +201,7 @@ final class PatienceTests: XCTestCase {
                                             await bt.rebootServiceArmed(initd: self.initd)
                                         }))
 
-        _ = await LongTest.settleOrFail(outcome, bt, into: &r)
+        _ = await LongTest.settleOrFail(outcome, into: &r)
 
         XCTAssertFalse(r.condemnsMaterial, "读不到 ≠ 不合格")
         XCTAssertNil(r.verdict)
@@ -232,7 +217,8 @@ final class PatienceTests: XCTestCase {
         board.answers = [("[ -x \(initd) ]", "no")]      // already disarmed
 
         let outcome = await waitOn(board, clock: clock)
-        XCTAssertEqual(outcome, .done, "结论已经写出来了，就不能因为服务先一步消失而丢掉")
+        XCTAssertEqual(outcome, .done(board.files["\(t08)/progress.log"] ?? ""),
+                       "结论已经写出来了，就不能因为服务先一步消失而丢掉")
     }
 
     // MARK: - The real T08 call site

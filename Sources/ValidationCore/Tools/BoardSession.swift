@@ -19,8 +19,8 @@ protocol BoardSession {
     /// Runs one command on the board. The one primitive: everything textual is built on it.
     func shell(_ command: String, timeout: TimeInterval) async -> ShellResult
 
-    /// Whether the board is reachable right now.
-    var isOnline: Bool { get async }
+    /// nil when adb could not provide a usable device list.
+    func onlineStatus(timeout: TimeInterval) async -> Bool?
 
     /// Writes text to a path on the board, verifying what arrived.
     func writeFile(_ content: String, to path: String, timeout: TimeInterval) async -> Bool
@@ -52,18 +52,15 @@ extension BoardSession {
         Int(await line(command, timeout: timeout))
     }
 
-    /// Waits for this board to come back online.
-    ///
-    /// `onWait` fires each time it is still absent, with how long it has been. Without it the
-    /// longest of these waits — the one after flashing — was three minutes of silence with the
-    /// screen still reading 刷入镜像 100%.
-    func waitOnline(timeout: TimeInterval,
-                    clock: any RunClock = SystemClock(),
-                    onWait: ((TimeInterval) -> Void)? = nil) async -> Bool {
+    var isOnline: Bool {
+        get async { await onlineStatus(timeout: 30) == true }
+    }
+
+    /// Best-effort reconnection for binding, settling and cleanup.
+    func waitOnline(timeout: TimeInterval, clock: any RunClock = SystemClock()) async -> Bool {
         let began = clock.now
         while !clock.elapsed(since: began, exceeds: timeout), !Task.isCancelled {
             if await isOnline { return true }
-            onWait?(clock.now - began)
             await clock.sleep(seconds: 2)
         }
         return false

@@ -10,10 +10,11 @@ extension BoardItems {
 
     // MARK: - T06 burn-in, fixed and scaling frequency, pass or fail
 
-    /// Three phases in order: maximum frequency with stressapptest.
-    ///
-    /// Single exit, so that the rule about raw output holds on every path out of it — including the
-    /// ones that end in 未得结果, which is exactly when someone needs to see what the tools printed.
+    /// Do not retry log collection on a board that already exhausted its offline allowance.
+    static let burnInDisconnected = Check(
+        name: "拷机期间设备失联", actual: "连续离线超过 \(Thresholds.maxOfflineSeconds)s",
+        expected: "≤ \(Thresholds.maxOfflineSeconds)s", passed: false)
+
     func runT06(durationSeconds: Int = BoardItems.standardDuration,
                 phases: Set<BurninPhase> = Set(BurninPhase.allCases),
                 onProgress: ((LongTestProgress) -> Void)? = nil) async -> ItemResult {
@@ -28,7 +29,8 @@ extension BoardItems {
                              onProgress: onProgress)
         // A passing run keeps only its summaries; anything else keeps what the tools actually
         // printed, because that is the only thing left to work from.
-        if r.verdict != .passed {
+        if r.verdict != .passed, !r.criteria.contains(Self.burnInDisconnected),
+           r.execution?.boardUnavailable != true {
             for (name, text) in await bt.fetch(["satA.out", "mtB.log", "mtC.log", "scaleC.log"]) {
                 r.evidence.append(.log(name, LongTest.tail(LongTest.normalize(text), 80)))
             }
@@ -42,30 +44,52 @@ extension BoardItems {
         var r = ItemResult(code: "T06")
 
         let bootBefore = await bt.currentBootID()
-        guard await LongTest.startFresh(bt, bound: durationSeconds,
-                                        extraArgs: BurninPhase.mask(phases),
-                                        into: &r) else { return r }
+        guard !bootBefore.isEmpty else {
+            r.interrupted("拷机前读不到板端 boot_id，无法判断是否意外重启")
+            return r
+        }
+        // The board may disappear immediately after the startup read.
+        var bt = bt
+        var lastLog = ""
+        bt.onProgressRead = { log, _ in lastLog = log }
+        guard let initial = await LongTest.startFresh(bt, bound: durationSeconds,
+                                                      extraArgs: BurninPhase.mask(phases),
+                                                      into: &r) else { return r }
 
-        let started = Date()
+        let started = clock.now
+        let budget = BoardTest.budget(wallClock: durationSeconds, phases: phases.count)
+        func update(_ phase: String, away: TimeInterval? = nil) {
+            onProgress?(LongTestProgress(
+                phase: phase, elapsed: clock.now - started,
+                scale: .duration(Double(durationSeconds * phases.count)),
+                logTail: LongTest.tail(lastLog, 18), awayFor: away))
+        }
         let wait = await bt.waitDone(
-            doneMarker: "ALLDONE",
+            initialLog: initial, doneMarker: "ALLDONE",
             pollSeconds: 10,
-            patience: .untilDeclaredDuration(
-                BoardTest.budget(wallClock: durationSeconds, phases: phases.count))) { log in
-            Task { @MainActor in
-                onProgress?(LongTestProgress(
-                    phase: Self.t06Phase(log, requested: phases),
-                    elapsed: Date().timeIntervalSince(started),
-                    scale: .duration(Double(durationSeconds * phases.count)),
-                    logTail: LongTest.tail(log, 18)))
-            }
+            readTimeout: Thresholds.progressReadTimeoutSeconds,
+            patience: .untilDeclaredDuration(budget, bootID: bootBefore),
+            onTick: { update(Self.t06Phase($0, requested: phases)) },
+            onOffline: { update("板子离线已 \(formatDuration($0))", away: $0) })
+
+        if case let .boardGone(away, _) = wait {
+            r.criteria = [Self.burnInDisconnected]
+            r.measurements = [.num("最后一次离线", away.rounded(), "s"),
+                              .num("实际历时", (clock.now - started).rounded(), "s")]
+            r.evidence = [.log("板端 progress.log（主机最后读到的）", lastLog)]
+            r.conclude()
+            return r
+        }
+        if case let .rebooted(_, bootID, _, _) = wait {
+            r.criteria = [.equals("意外重启", 1, 0)]
+            r.measurements = [.num("实际历时", (clock.now - started).rounded(), "s")]
+            r.evidence = [.log("板端 boot_id", "拷机前 \(bootBefore)\n重启后 \(bootID)"),
+                          .log("板端 progress.log（主机最后读到的）", lastLog)]
+            r.conclude()
+            return r
         }
 
-        if let bad = await LongTest.settleOrFail(wait, bt, into: &r) { return bad }
-
-        let progress = await bt.read("progress.log")
-        guard !progress.isEmpty else {
-            r.invalid("读不到板端 progress.log，结果不可信")
+        guard let progress = await LongTest.settleOrFail(wait, requiringOnline: bt, into: &r) else {
             return r
         }
 
@@ -119,7 +143,7 @@ extension BoardItems {
             mtBLoops: mtBRan ?? 0, mtCLoops: mtCRan ?? 0, scaleOK: scaleOK ?? 0,
             continuity: continuity, sat: satStats,
             durationSeconds: durationSeconds,
-            elapsed: Date().timeIntervalSince(started)))
+            elapsed: clock.now - started))
         r.validity = v.validity
         r.criteria = v.criteria
         r.measurements = v.measurements
@@ -144,20 +168,25 @@ extension BoardItems {
             r.interrupted("板端脚本 t07_suspend.sh 未随应用打包")
             return r
         }
-        let bt = BoardTest(adb: adb, directory: "\(Self.boardRoot)/t07_suspend",
+        var bt = BoardTest(adb: adb, directory: "\(Self.boardRoot)/t07_suspend",
                            payload: payload, clock: clock)
 
         let bootBefore = await bt.currentBootID()
+        guard !bootBefore.isEmpty else {
+            r.conclude(.missingStartBoot)
+            return r
+        }
+        bt.expectedBootID = bootBefore
         // Payload usage: t07_suspend.sh <cycles> [dwell]
-        guard await LongTest.startFresh(bt, bound: targetCycles,
-                                        into: &r) else { return r }
+        guard let initial = await LongTest.startFresh(bt, bound: targetCycles,
+                                                      into: &r) else { return r }
 
         let started = Date()
         // The count last read, so an offline line keeps reporting the same one instead of dropping
         // to zero: the board is away, not back at the beginning.
         let seen = LastCount()
         let wait = await bt.waitDone(
-            doneMarker: "ALLDONE", pollSeconds: Thresholds.rebootProbeSeconds,
+            initialLog: initial, doneMarker: "ALLDONE", pollSeconds: Thresholds.rebootProbeSeconds,
             readTimeout: Thresholds.progressReadTimeoutSeconds,
             // No clock, and no view on how fast a cycle should be: the host waits while the
             // board still has the suspend loop running.
@@ -192,11 +221,7 @@ extension BoardItems {
                                      elapsed: Date().timeIntervalSince(started))
         }
         // The polling outcome must be handled.
-        if let bad = await LongTest.settleOrFail(wait, bt, into: &r) { return bad }
-
-        let progress = await bt.read("progress.log")
-        guard !progress.isEmpty else {
-            r.invalid("读不到板端 progress.log，结果不可信")
+        guard let progress = await LongTest.settleOrFail(wait, requiringOnline: bt, into: &r) else {
             return r
         }
         // Three-state: an unreadable boot_id must not be guessed.
@@ -215,6 +240,10 @@ extension BoardItems {
         let cycles = v.cycles
 
         r.conclude()
+        guard v.hasValidCounters else {
+            r.evidence = [.log("板端 progress.log", progress)]
+            return r
+        }
         // The path is /sys/power/suspend_stats/; newer kernels moved it out of /sys/kernel/debug/.
         let stats = await adb.line(
             "for f in /sys/power/suspend_stats/*; do "
@@ -266,101 +295,106 @@ extension BoardItems {
                            onProgress: ((LongTestProgress) -> Void)?,
                            into result: ItemResult) async -> ItemResult {
         var r = result
-        // Payload usage: t08_reboot.sh <reboots>
-        guard await LongTest.startFresh(bt, bound: targetBoots, into: &r) else {
+        let started = clock.continuousNow
+        let timing = RebootTiming(target: targetBoots, start: started)
+        var bt = bt
+        bt.onProgressRead = timing.observe
+        guard let initial = await LongTest.startFresh(bt, bound: targetBoots, into: &r) else {
             return r
         }
 
-        let started = Date()
-        let seen = LastCount()
-        // The board is off for much of this run, so only the terminal marker ends it — or the
-        // reboot service being gone, which says the test is no longer set up to continue. How long
-        // any one reboot takes is the board's business and is never asked.
         let wait = await bt.waitDone(
-            doneMarker: "STOP", pollSeconds: Thresholds.rebootProbeSeconds,
+            initialLog: initial, doneMarker: "STOP", pollSeconds: Thresholds.rebootProbeSeconds,
             readTimeout: Thresholds.progressReadTimeoutSeconds,
             patience: .whileTestIsRunning({ await bt.rebootServiceArmed(initd: initd) }),
+            stalledReboot: { timing.stalledInterval },
             onTick: { log in
-            let boots = RE.all(#"boot (\d+)"#, in: log).compactMap(Int.init).last ?? 0
-            seen.value = boots
-            Task { @MainActor in
-                onProgress?(LongTestProgress(
-                    phase: "自启服务反复重启",
-                    elapsed: Date().timeIntervalSince(started),
-                    scale: .count(done: Double(boots), target: Double(targetBoots)),
-                    logTail: LongTest.tail(log, 18)))
-            }
-        },
+                guard let onProgress else { return }
+                let progress = LongTestProgress(
+                    phase: "自启服务反复重启", elapsed: clock.continuousNow - started,
+                    scale: .count(done: Double(timing.completed), target: Double(targetBoots)),
+                    logTail: LongTest.tail(log, 18))
+                Task { @MainActor in onProgress(progress) }
+            },
             onOffline: { away in
-            let done = seen.value
-            Task { @MainActor in
-                onProgress?(LongTestProgress(
+                guard let onProgress else { return }
+                let progress = LongTestProgress(
                     phase: "板子离线（重启中）已 \(formatDuration(away))",
-                    elapsed: Date().timeIntervalSince(started),
-                    scale: .count(done: Double(done), target: Double(targetBoots)),
-                    logTail: "", awayFor: away))
-            }
-        })
+                    elapsed: clock.continuousNow - started,
+                    scale: .count(done: Double(timing.completed), target: Double(targetBoots)),
+                    logTail: "", awayFor: away)
+                Task { @MainActor in onProgress(progress) }
+            })
 
         // Same as T07: a board that stopped coming back failed to reboot, and rebooting is the whole
         // of this item. `runT08` still removes the reboot service on the way out.
         if case let .boardGone(away, lastLog) = wait {
-            return Self.t08BoardGone(&r, lastLog: lastLog, away: away, target: targetBoots)
+            return Self.t08BoardGone(&r, lastLog: lastLog, away: away,
+                                     boots: timing.completed, target: targetBoots)
         }
-        if let bad = await LongTest.settleOrFail(wait, bt, into: &r) { return bad }
-
-        let progress = await bt.read("progress.log")
-        guard !progress.isEmpty else {
-            r.invalid("读不到板端 progress.log，结果不可信")
+        if case let .rebootStalled(minimum, log) = wait {
+            r.evidence = [.log("板端 progress.log 尾部", LongTest.tail(log, 20))]
+            guard timing.hasCurrentBoot(in: log) else {
+                r.invalid("板端重启编号不连续或结束记录与目标不符")
+                return r
+            }
+            let lowerBound = "≥\(Int(minimum))s"
+            r.criteria = [
+                Check(name: "最长起回间隔", actual: lowerBound,
+                      expected: "< \(Thresholds.maxOfflineSeconds)s", passed: false),
+                .isTrue("跑满目标重启次数", false, expected: "≥ \(targetBoots) 次"),
+            ]
+            r.measurements = [
+                .num("重启次数", Double(timing.completed)),
+                .text("最长起回间隔", lowerBound),
+                .num("要求重启次数", Double(targetBoots), "次"),
+            ]
+            r.conclude()
             return r
         }
-        // Only intervals between boot lines are counted.
-        let gaps = await bt.progressGaps(matching: "boot ")
-        let boots = RE.all(#"boot (\d+)"#, in: progress).compactMap(Int.init).max() ?? 0
-
-        // The criterion uses the largest interval during the run, not the stall time at the end.
-        let maxGap = gaps.max() ?? 0
-        let avgGap = gaps.isEmpty ? 0 : gaps.reduce(0, +) / gaps.count
-
-        r.criteria = [
-            // An unexplained panic under reboot cycling is what this item screens for.
-            .equals("pstore panic", progress.contains("PANIC") ? 1 : 0, 0),
-            .lessThan("最长起回间隔", maxGap, Thresholds.maxOfflineSeconds, unit: "s"),
-            .isTrue("跑满目标重启次数", boots >= targetBoots, expected: "≥ \(targetBoots) 次"),
-        ]
-        r.validity = [
-            // Positive evidence: with zero reboots, gaps is empty and maxGap counts as 0, so a
-            // "largest gap under 300 s" check would sail straight through an empty set.
-            .isTrue("确实反复重启过", boots >= 2 && gaps.count >= 1,
-                    expected: "至少 2 次启动记录（才谈得上起回间隔）"),
-        ]
-        r.measurements = [
-            .num("重启次数", Double(boots)),
-            .num("平均起回间隔", Double(avgGap), "s"),
-            .num("最长起回间隔", Double(maxGap), "s"),
-            .num("要求重启次数", Double(targetBoots), "次"),
-        ]
-        r.conclude()
-
-        r.evidence = [
-            .markdown("重启总览", Self.t08Table(boots: boots, gaps: gaps,
-                                             target: targetBoots)),
-            .markdown("起回间隔分段统计", Self.gapSegments(gaps)),
-            .markdown("异常清单", LongTest.anomalyList(progress, markers: ["PANIC"])),
-            // As T07: one line per boot, and the two tables above already say what it holds.
-        ]
-        // pstore is attached only when a panic was detected.
-        if progress.contains("PANIC") {
+        guard let progress = await LongTest.settleOrFail(wait, into: &r) else { return r }
+        let panic = progress.contains("FAILED PANIC")
+        r.criteria = [.equals("pstore panic", panic ? 1 : 0, 0)]
+        if panic {
+            r.conclude()
+            r.evidence = [.log("板端 progress.log 尾部", LongTest.tail(progress, 20))]
             let pstore = await adb.line(
                 "cat /sys/fs/pstore/console-ramoops-0 2>/dev/null | tail -200")
             r.evidence.append(.log("pstore console-ramoops-0（检出 panic）",
                                    pstore.isEmpty ? "（读不到 pstore 内容）" : pstore))
+            return r
         }
 
+        guard let gaps = timing.gaps(for: progress) else {
+            r.invalid("板端重启编号不连续或结束记录与目标不符")
+            r.evidence = [.log("板端 progress.log", progress)]
+            return r
+        }
+        let summary = RebootTiming.Summary(gaps[...])
+        let limit = Thresholds.maxOfflineSeconds
+        let failed = summary.bounds.lowerBound >= Double(limit)
+        let boots = timing.completed
+        r.measurements = [
+            .num("重启次数", Double(boots)),
+            summary.average, summary.longest,
+            .num("要求重启次数", Double(targetBoots), "次"),
+        ]
+        if !failed && summary.bounds.upperBound >= Double(limit) {
+            r.invalid("主机采样范围跨越 \(limit)s，无法确认是否超时")
+        } else {
+            r.criteria.append(Check(name: "最长起回间隔", actual: summary.longestText,
+                                    expected: "< \(limit)s", passed: !failed))
+            r.criteria.append(.isTrue("跑满目标重启次数", boots >= targetBoots, expected: "≥ \(targetBoots) 次"))
+            r.conclude()
+        }
+        r.evidence = [
+            .markdown("重启总览", Self.t08Table(boots: boots, summary: summary, target: targetBoots)),
+            .markdown("起回间隔分段统计", Self.gapSegments(gaps)),
+            .markdown("异常清单", timing.anomalies(gaps)),
+        ]
         return r
     }
 
-    /// Removes the reboot init service and confirms the removal.
     /// T07's verdict when the board suspended and never came back.
     ///
     /// Built from the last progress this host saw rather than from the board, which cannot be read.
@@ -389,8 +423,7 @@ extension BoardItems {
 
     /// T08's verdict when the board rebooted and never came back.
     private static func t08BoardGone(_ r: inout ItemResult, lastLog: String,
-                                     away: TimeInterval, target: Int) -> ItemResult {
-        let boots = RE.all(#"boot (\d+)"#, in: lastLog).compactMap(Int.init).max() ?? 0
+                                     away: TimeInterval, boots: Int, target: Int) -> ItemResult {
         r.criteria = [
             // The same criterion a completed run is judged by, filled with what the host observed:
             // the board was off the bus for longer than a reboot of it may take.
@@ -417,8 +450,12 @@ extension BoardItems {
                 continue
             }
             _ = await adb.sh("echo manual > \(dir)/stop; rm -f \(initd); sync")
-            let gone = await adb.line("[ -f \(initd) ] && echo no || echo yes")
-            if gone == "yes" { removed = true; break }
+            let gone = await adb.sh("[ -f \(initd) ] && echo no || echo yes", timeout: 60)
+            if gone.ok, !gone.outputTruncated,
+               gone.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "yes" {
+                removed = true
+                break
+            }
         }
         // Cleanup, not a criterion — but it must override any other conclusion, because a board
         // left rebooting is the worst outcome this whole test can produce. Appending it to

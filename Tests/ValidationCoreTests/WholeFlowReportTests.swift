@@ -56,6 +56,7 @@ final class WholeFlowReportTests: XCTestCase {
         results["T05"] = await bi.runT05()
         results["T06"] = await bi.runT06(durationSeconds: 43_200)
         results["T07"] = await bi.runT07(targetCycles: 3_000)
+        ScriptedBench.replayReboots(on: board, clock: clock)
         results["T08"] = await bi.runT08(targetBoots: 3_000)
         return results
     }
@@ -86,6 +87,8 @@ final class WholeFlowReportTests: XCTestCase {
         let results = await runSequence(tool: healthyTool(), board: board)
         let md = ReportRenderer.render(makeRun(results))
         dump("1-通过.md", md)
+        XCTAssertTrue(md.contains("**3000** | **20s** | **20s**"))
+        XCTAssertFalse(md.contains("漏采"))
 
         for code in ["T02", "T03", "T06", "T07", "T08"] {
             XCTAssertEqual(results[code]?.verdict, .passed,
